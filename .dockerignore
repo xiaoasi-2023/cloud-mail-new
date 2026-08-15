@@ -1,0 +1,12 @@
+.git
+.github
+.idea
+.vscode
+**/node_modules
+**/dist
+**/dist-server
+**/.runtime-*
+**/.wrangler
+mail-worker/data
+*.log
+.env

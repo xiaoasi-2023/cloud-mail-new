@@ -1,0 +1,466 @@
+Self-hosted verification
+DATE=2026-08-15T13:13:34.7908007+08:00
+BRANCH=refactor/self-hosted-runtime
+BASELINE=2be64c4845c739790e4c9d2cd1e37cef8128013e
+
+
+===== NODE_TESTS =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new\mail-worker
+$ vitest run --config vitest.node.config.js
+
+ RUN  v3.0.9 C:/Users/xiaoasi/Desktop/email/cloud-mail-new/mail-worker
+
+stdout | test/local-kv-object.spec.js > LocalKVNamespace > expires TTL values and removes them from list results
+Expired local KV key removed: session:live
+
+ ✓ test/local-d1-compat.spec.js (7 tests) 331ms
+ ✓ test/node-config.spec.js (3 tests) 5ms
+ ✓ test/local-kv-object.spec.js (6 tests) 1068ms
+   ✓ LocalKVNamespace > lists by prefix with stable cursor pagination and deletes keys 473ms
+ ✓ test/internal-email-api.spec.js (5 tests) 31ms
+ ✓ test/node-app.spec.js (2 tests) 119ms
+
+ Test Files  5 passed (5)
+      Tests  23 passed (23)
+   Start at  13:13:37
+   Duration  5.34s (transform 664ms, setup 0ms, collect 7.99s, tests 1.55s, environment 1ms, prepare 1.31s)
+
+EXIT_CODE=0
+
+===== RELAY_TESTS =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new\mail-relay-worker
+✔ signRelayRequest is deterministic and body-sensitive (9.1192ms)
+✔ applyRelayAction supports accept, reject, and forward (15.1907ms)
+✔ relayEmail sends raw MIME and applies the signed server action (11.63ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 220.7881
+EXIT_CODE=0
+
+===== FRONTEND_BUILD =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new\mail-vue
+$ vite build --mode release
+NODE_ENV=release is not supported in the .env file. Only NODE_ENV=development is supported to create a development build of your project. If you need to set process.env.NODE_ENV, you can set it in the Vite config instead.
+vite v7.1.5 building for release...
+transforming...
+✓ 2296 modules transformed.
+rendering chunks...
+computing gzip size...
+../mail-worker/dist/registerSW.js                                   0.13 kB
+../mail-worker/dist/manifest.webmanifest                            0.23 kB
+../mail-worker/dist/assets/mail-CSokca-y.png                        1.15 kB
+../mail-worker/dist/index.html                                      3.89 kB │ gzip:   1.59 kB
+../mail-worker/dist/assets/index-MNqnvAP-.css                       0.02 kB │ gzip:   0.04 kB
+../mail-worker/dist/assets/index-BAsf8VAV.css                       0.03 kB │ gzip:   0.05 kB
+../mail-worker/dist/assets/index-M-wyhFz7.css                       0.04 kB │ gzip:   0.06 kB
+../mail-worker/dist/assets/index-Da1OFxhK.css                       0.11 kB │ gzip:   0.11 kB
+../mail-worker/dist/assets/el-empty-D4ZqTl4F.css                    1.20 kB │ gzip:   0.47 kB
+../mail-worker/dist/assets/el-scrollbar-BWxh-h6K.css                1.33 kB │ gzip:   0.44 kB
+../mail-worker/dist/assets/index-BdSdlD6g.css                       1.44 kB │ gzip:   0.47 kB
+../mail-worker/dist/assets/time-utils-BLY1jEuR.css                  1.58 kB │ gzip:   0.54 kB
+../mail-worker/dist/assets/index-CrOxm-zi.css                       1.74 kB │ gzip:   0.51 kB
+../mail-worker/dist/assets/index-wGLGGNuZ.css                       1.92 kB │ gzip:   0.68 kB
+../mail-worker/dist/assets/el-image-viewer-BWuvn-c1.css             2.11 kB │ gzip:   0.67 kB
+../mail-worker/dist/assets/el-avatar-Dgbj-Wzp.css                   2.47 kB │ gzip:   0.78 kB
+../mail-worker/dist/assets/index-C5mOCU4B.css                       3.12 kB │ gzip:   0.94 kB
+../mail-worker/dist/assets/el-radio-button-CJN8lCDv.css             3.20 kB │ gzip:   0.77 kB
+../mail-worker/dist/assets/index-Cc6hEVmZ.css                       4.08 kB │ gzip:   1.22 kB
+../mail-worker/dist/assets/el-input-tag-DC9a_qjc.css                4.24 kB │ gzip:   1.01 kB
+../mail-worker/dist/assets/el-input-number-D6iOyBgb.css             4.34 kB │ gzip:   0.91 kB
+../mail-worker/dist/assets/el-radio-group-BFBLxp_r.css              4.41 kB │ gzip:   0.94 kB
+../mail-worker/dist/assets/el-message-box-B2AH00wp.css              4.76 kB │ gzip:   1.16 kB
+../mail-worker/dist/assets/index-DwJP10xU.css                       4.89 kB │ gzip:   1.00 kB
+../mail-worker/dist/assets/el-checkbox-BxOYmXQG.css                 6.55 kB │ gzip:   1.22 kB
+../mail-worker/dist/assets/index-klfc9H49.css                       7.57 kB │ gzip:   1.74 kB
+../mail-worker/dist/assets/index-Dqsxc_z2.css                       8.90 kB │ gzip:   1.75 kB
+../mail-worker/dist/assets/index-B5rSbsIA.css                       9.16 kB │ gzip:   2.07 kB
+../mail-worker/dist/assets/el-dropdown-item-DDiCq6Am.css           10.13 kB │ gzip:   1.41 kB
+../mail-worker/dist/assets/index-CBj1dVv6.css                      10.54 kB │ gzip:   2.13 kB
+../mail-worker/dist/assets/el-select-D1K3qvb3.css                  12.79 kB │ gzip:   2.67 kB
+../mail-worker/dist/assets/el-button-CDqfIFiK.css                  15.58 kB │ gzip:   1.93 kB
+../mail-worker/dist/assets/index-rDFtn8j4.css                      17.13 kB │ gzip:   3.21 kB
+../mail-worker/dist/assets/el-table-column-CnCCW2oD.css            19.50 kB │ gzip:   2.95 kB
+../mail-worker/dist/assets/el-input-KOkJfFyh.css                   19.53 kB │ gzip:   2.95 kB
+../mail-worker/dist/assets/index-hvvjv7bG.css                      21.73 kB │ gzip:   5.11 kB
+../mail-worker/dist/assets/el-date-picker-panel-C0naBazS.css       28.81 kB │ gzip:   4.17 kB
+../mail-worker/dist/assets/index-yQKvyZG3.css                      29.58 kB │ gzip:   5.27 kB
+../mail-worker/dist/assets/_plugin-vue_export-helper-DlAUqK2U.js    0.09 kB │ gzip:   0.10 kB
+../mail-worker/dist/assets/index-DeeLfw3N.js                        0.15 kB │ gzip:   0.15 kB
+../mail-worker/dist/assets/verify-utils-D6Av2NDy.js                 0.19 kB │ gzip:   0.14 kB
+../mail-worker/dist/assets/text-C9KP7X7d.js                         0.19 kB │ gzip:   0.17 kB
+../mail-worker/dist/assets/login-D9hus-nW.js                        0.22 kB │ gzip:   0.17 kB
+../mail-worker/dist/assets/star-y1ujvfEX.js                         0.30 kB │ gzip:   0.20 kB
+../mail-worker/dist/assets/email-CgJUzr5U.js                        0.30 kB │ gzip:   0.22 kB
+../mail-worker/dist/assets/all-email-BqeCgF6s.js                    0.36 kB │ gzip:   0.22 kB
+../mail-worker/dist/assets/account-1qBAZu_X.js                      0.52 kB │ gzip:   0.25 kB
+../mail-worker/dist/assets/email-ToGpzxAd.js                        0.53 kB │ gzip:   0.30 kB
+../mail-worker/dist/assets/role-CJGYqR8_.js                         0.53 kB │ gzip:   0.28 kB
+../mail-worker/dist/assets/toNumber-BO32Aq2X.js                     0.54 kB │ gzip:   0.36 kB
+../mail-worker/dist/assets/index-Cdkv87EG.js                        0.62 kB │ gzip:   0.39 kB
+../mail-worker/dist/assets/index-LVbhHjOD.js                        0.74 kB │ gzip:   0.48 kB
+../mail-worker/dist/assets/index-DQn8bqFS.js                        0.86 kB │ gzip:   0.50 kB
+../mail-worker/dist/assets/debounce-BVVGUZAJ.js                     1.07 kB │ gzip:   0.58 kB
+../mail-worker/dist/assets/icon-utils-DBQqewX8.js                   1.18 kB │ gzip:   0.47 kB
+../mail-worker/dist/assets/index-DUHTFODG.js                        1.45 kB │ gzip:   0.76 kB
+../mail-worker/dist/assets/index-Cw2M6hUo.js                        1.74 kB │ gzip:   0.91 kB
+../mail-worker/dist/assets/index-tld8Y8Gt.js                        1.75 kB │ gzip:   0.61 kB
+../mail-worker/dist/assets/time-utils-DU2YfMit.js                   2.04 kB │ gzip:   1.02 kB
+../mail-worker/dist/assets/index-j9zRcKHw.js                        2.16 kB │ gzip:   1.06 kB
+../mail-worker/dist/assets/index-CzpIeQai.js                        2.28 kB │ gzip:   1.11 kB
+../mail-worker/dist/assets/file-utils-_t2awcsH.js                   2.29 kB │ gzip:   1.20 kB
+../mail-worker/dist/assets/index-mhmf5Zxx.js                        2.83 kB │ gzip:   1.32 kB
+../mail-worker/dist/assets/index-CJlqg3OZ.js                        4.44 kB │ gzip:   1.77 kB
+../mail-worker/dist/assets/el-empty-BuKB2Q_4.js                     4.68 kB │ gzip:   1.68 kB
+../mail-worker/dist/assets/el-radio-group-BA-pHrEW.js               5.68 kB │ gzip:   2.30 kB
+../mail-worker/dist/assets/omit-CY_LGk7D.js                         5.75 kB │ gzip:   2.37 kB
+../mail-worker/dist/assets/index-Dcn9gBhu.js                        5.83 kB │ gzip:   2.72 kB
+../mail-worker/dist/assets/day-bTx4Ixgd.js                          6.76 kB │ gzip:   2.94 kB
+../mail-worker/dist/assets/el-input-number-BIqGfOIZ.js              6.88 kB │ gzip:   2.81 kB
+../mail-worker/dist/assets/dayjs.min-BJedmRDl.js                    7.16 kB │ gzip:   3.12 kB
+../mail-worker/dist/assets/el-image-viewer-rF6oIvJF.js              7.22 kB │ gzip:   2.92 kB
+../mail-worker/dist/assets/el-avatar-BtJxiSlV.js                    7.60 kB │ gzip:   3.22 kB
+../mail-worker/dist/assets/index-BQz3gbVt.js                        7.77 kB │ gzip:   2.91 kB
+../mail-worker/dist/assets/index-BUaaAvIi.js                        8.60 kB │ gzip:   3.28 kB
+../mail-worker/dist/assets/index-DR66Ln2m.js                        9.63 kB │ gzip:   3.94 kB
+../mail-worker/dist/assets/el-scrollbar-D1dCBS46.js                 9.68 kB │ gzip:   3.97 kB
+../mail-worker/dist/assets/el-checkbox-B58ooUZu.js                  9.93 kB │ gzip:   3.55 kB
+../mail-worker/dist/assets/index-BBwL0oV4.js                       11.34 kB │ gzip:   4.26 kB
+../mail-worker/dist/assets/el-input-tag-CIRVE9QD.js                11.95 kB │ gzip:   4.59 kB
+../mail-worker/dist/assets/index-bJAC14VH.js                       12.43 kB │ gzip:   3.87 kB
+../mail-worker/dist/assets/el-dropdown-item-Bep46l0N.js            16.08 kB │ gzip:   5.50 kB
+../mail-worker/dist/assets/iconify-BYdKK9dC.js                     18.45 kB │ gzip:   7.15 kB
+../mail-worker/dist/assets/index-DYtMNY19.js                       19.76 kB │ gzip:   6.91 kB
+../mail-worker/dist/assets/index-CsZC_Cms.js                       25.46 kB │ gzip:   9.33 kB
+../mail-worker/dist/assets/index-aX2zezG2.js                       26.00 kB │ gzip:   8.91 kB
+../mail-worker/dist/assets/index-BPg8bAAv.js                       36.21 kB │ gzip:  10.66 kB
+../mail-worker/dist/assets/el-select-DIh7ZtuC.js                   41.34 kB │ gzip:  14.20 kB
+../mail-worker/dist/assets/el-input-B-s8IaUO.js                    42.32 kB │ gzip:  15.01 kB
+../mail-worker/dist/assets/index-CVDlXWFS.js                       42.33 kB │ gzip:  14.00 kB
+../mail-worker/dist/assets/index-DjMuZGws.js                       52.81 kB │ gzip:  17.71 kB
+../mail-worker/dist/assets/index-CyF4tq_0.js                       62.19 kB │ gzip:  20.48 kB
+../mail-worker/dist/assets/el-table-column-C65JCVgI.js             76.52 kB │ gzip:  26.66 kB
+../mail-worker/dist/assets/index-lsLBetig.js                       77.58 kB │ gzip:  21.16 kB
+../mail-worker/dist/assets/db-VEStXKt8.js                          95.57 kB │ gzip:  32.01 kB
+../mail-worker/dist/assets/el-date-picker-panel-DaI8hF_4.js        99.63 kB │ gzip:  29.55 kB
+../mail-worker/dist/assets/index-DxTyQlc1.js                      302.11 kB │ gzip: 112.83 kB
+../mail-worker/dist/assets/index-DaRflvom.js                      556.01 kB │ gzip: 187.82 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 12.13s
+Browserslist: browsers data (caniuse-lite) is 12 months old. Please run:
+  npx update-browserslist-db@latest
+  Why you should do it regularly: https://github.com/browserslist/update-db#readme
+
+PWA v1.0.3
+mode      generateSW
+precache  2 entries (0.00 KiB)
+files generated
+  ../mail-worker/dist/sw.js
+  ../mail-worker/dist/workbox-1ec72418.js
+EXIT_CODE=0
+
+===== NODE_BUNDLE =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new\mail-worker
+$ esbuild src/node-entry.js --bundle --platform=node --format=cjs --target=node22 --external:better-sqlite3 --sourcemap --outfile=dist-server/node-entry.cjs
+
+  dist-server\node-entry.cjs      4.9mb
+  dist-server\node-entry.cjs.map  7.9mb
+
+Done in 1099ms
+EXIT_CODE=0
+
+===== END_TO_END =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new
+跳过字段：no such column: "auto_refresh_time"
+database_initialized
+cloud_mail_listening host=127.0.0.1 port=49360
+HEALTH_INITIAL=200
+GEN_TOKEN=200 TOKEN_LENGTH=36
+ADD_USER=200 ADDRESS=temp001@example.com
+RELAY_INGEST=200 ACTION=accept
+EMAIL_LIST=200 COUNT=1 SUBJECT=Self-hosted verification
+ATTACHMENT_GET=200 KEY=attachments/7f5eec7607be6d8b8502c951dbb1d7a1.txt
+cloud_mail_listening host=127.0.0.1 port=49360
+RESTART_PERSISTENCE=OK COUNT=1
+VERIFY_SELF_HOSTED=PASS
+EXIT_CODE=0
+
+===== WORKER_DRY_RUN =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new\mail-worker
+
+ ⛅️ wrangler 4.90.0
+───────────────────
+
+Cloudflare collects anonymous telemetry about your usage of Wrangler. Learn more at https://github.com/cloudflare/workers-sdk/tree/main/packages/wrangler/telemetry.md
+[custom build] Running: pnpm --prefix ../mail-vue install && pnpm --prefix ../mail-vue run build
+[custom build] Already up to date
+[custom build] 
+[custom build] Done in 408ms using pnpm v11.8.0
+[custom build] 
+[custom build] $ vite build --mode release
+[custom build] 
+[custom build] NODE_ENV=release is not supported in the .env file. Only NODE_ENV=development is supported to create a development build of your project. If you need to set process.env.NODE_ENV, you can set it in the Vite config instead.
+[custom build] 
+[custom build] vite v7.1.5 building for release...
+[custom build] 
+[custom build] transforming...
+[custom build] 
+[custom build] ✓ 2296 modules transformed.
+[custom build] 
+[custom build] rendering chunks...
+[custom build] 
+[custom build] computing gzip size...
+[custom build] 
+[custom build] ../mail-worker/dist/registerSW.js                                   0.13 kB
+[custom build] 
+[custom build] ../mail-worker/dist/manifest.webmanifest                            0.23 kB
+[custom build] ../mail-worker/dist/assets/mail-CSokca-y.png                        1.15 kB
+[custom build] ../mail-worker/dist/index.html                                      3.89 kB │ gzip:   1.59 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-MNqnvAP-.css                       0.02 kB │ gzip:   0.04 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-BAsf8VAV.css                       0.03 kB │ gzip:   0.05 kB
+[custom build] ../mail-worker/dist/assets/index-M-wyhFz7.css                       0.04 kB │ gzip:   0.06 kB
+[custom build] ../mail-worker/dist/assets/index-Da1OFxhK.css                       0.11 kB │ gzip:   0.11 kB
+[custom build] ../mail-worker/dist/assets/el-empty-D4ZqTl4F.css                    1.20 kB │ gzip:   0.47 kB
+[custom build] ../mail-worker/dist/assets/el-scrollbar-BWxh-h6K.css                1.33 kB │ gzip:   0.44 kB
+[custom build] ../mail-worker/dist/assets/index-BdSdlD6g.css                       1.44 kB │ gzip:   0.47 kB
+[custom build] ../mail-worker/dist/assets/time-utils-BLY1jEuR.css                  1.58 kB │ gzip:   0.54 kB
+[custom build] ../mail-worker/dist/assets/index-CrOxm-zi.css                       1.74 kB │ gzip:   0.51 kB
+[custom build] ../mail-worker/dist/assets/index-wGLGGNuZ.css                       1.92 kB │ gzip:   0.68 kB
+[custom build] ../mail-worker/dist/assets/el-image-viewer-BWuvn-c1.css             2.11 kB │ gzip:   0.67 kB
+[custom build] ../mail-worker/dist/assets/el-avatar-Dgbj-Wzp.css                   2.47 kB │ gzip:   0.78 kB
+[custom build] ../mail-worker/dist/assets/index-C5mOCU4B.css                       3.12 kB │ gzip:   0.94 kB
+[custom build] ../mail-worker/dist/assets/el-radio-button-CJN8lCDv.css             3.20 kB │ gzip:   0.77 kB
+[custom build] ../mail-worker/dist/assets/index-Cc6hEVmZ.css                       4.08 kB │ gzip:   1.22 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/el-input-tag-DC9a_qjc.css                4.24 kB │ gzip:   1.01 kB
+[custom build] ../mail-worker/dist/assets/el-input-number-D6iOyBgb.css             4.34 kB │ gzip:   0.91 kB
+[custom build] ../mail-worker/dist/assets/el-radio-group-BFBLxp_r.css              4.41 kB │ gzip:   0.94 kB
+[custom build] ../mail-worker/dist/assets/el-message-box-B2AH00wp.css              4.76 kB │ gzip:   1.16 kB
+[custom build] ../mail-worker/dist/assets/index-DwJP10xU.css                       4.89 kB │ gzip:   1.00 kB
+[custom build] ../mail-worker/dist/assets/el-checkbox-BxOYmXQG.css                 6.55 kB │ gzip:   1.22 kB
+[custom build] ../mail-worker/dist/assets/index-klfc9H49.css                       7.57 kB │ gzip:   1.74 kB
+[custom build] ../mail-worker/dist/assets/index-Dqsxc_z2.css                       8.90 kB │ gzip:   1.75 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-B5rSbsIA.css                       9.16 kB │ gzip:   2.07 kB
+[custom build] ../mail-worker/dist/assets/el-dropdown-item-DDiCq6Am.css           10.13 kB │ gzip:   1.41 kB
+[custom build] ../mail-worker/dist/assets/index-CBj1dVv6.css                      10.54 kB │ gzip:   2.13 kB
+[custom build] ../mail-worker/dist/assets/el-select-D1K3qvb3.css                  12.79 kB │ gzip:   2.67 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/el-button-CDqfIFiK.css                  15.58 kB │ gzip:   1.93 kB
+[custom build] ../mail-worker/dist/assets/index-rDFtn8j4.css                      17.13 kB │ gzip:   3.21 kB
+[custom build] ../mail-worker/dist/assets/el-table-column-CnCCW2oD.css            19.50 kB │ gzip:   2.95 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/el-input-KOkJfFyh.css                   19.53 kB │ gzip:   2.95 kB
+[custom build] ../mail-worker/dist/assets/index-hvvjv7bG.css                      21.73 kB │ gzip:   5.11 kB
+[custom build] ../mail-worker/dist/assets/el-date-picker-panel-C0naBazS.css       28.81 kB │ gzip:   4.17 kB
+[custom build] ../mail-worker/dist/assets/index-yQKvyZG3.css                      29.58 kB │ gzip:   5.27 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/_plugin-vue_export-helper-DlAUqK2U.js    0.09 kB │ gzip:   0.10 kB
+[custom build] ../mail-worker/dist/assets/index-DeeLfw3N.js                        0.15 kB │ gzip:   0.15 kB
+[custom build] ../mail-worker/dist/assets/verify-utils-D6Av2NDy.js                 0.19 kB │ gzip:   0.14 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/text-C9KP7X7d.js                         0.19 kB │ gzip:   0.17 kB
+[custom build] ../mail-worker/dist/assets/login-BpZnzSXC.js                        0.22 kB │ gzip:   0.17 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/star-DrbamyaI.js                         0.30 kB │ gzip:   0.21 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/email-4nv6Aog8.js                        0.30 kB │ gzip:   0.22 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/all-email-BLevVZXn.js                    0.36 kB │ gzip:   0.22 kB
+[custom build] ../mail-worker/dist/assets/account-CgOm0Nf5.js                      0.52 kB │ gzip:   0.25 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/email-CReACHK2.js                        0.53 kB │ gzip:   0.30 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/role-D1ARwnrU.js                         0.53 kB │ gzip:   0.28 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/toNumber-dTA1B7Pt.js                     0.54 kB │ gzip:   0.36 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-Co8hR--o.js                        0.62 kB │ gzip:   0.39 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-BwpkzxCd.js                        0.74 kB │ gzip:   0.48 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-CRccU6ET.js                        0.86 kB │ gzip:   0.50 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/debounce-2E3kEl45.js                     1.07 kB │ gzip:   0.57 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/icon-utils-BSEye_Ru.js                   1.18 kB │ gzip:   0.48 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-C7P7nNjp.js                        1.45 kB │ gzip:   0.76 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-3OvboNVO.js                        1.74 kB │ gzip:   0.91 kB
+[custom build] ../mail-worker/dist/assets/index-BEymbZAN.js                        1.75 kB │ gzip:   0.61 kB
+[custom build] ../mail-worker/dist/assets/time-utils-n7gNy8j_.js                   2.04 kB │ gzip:   1.02 kB
+[custom build] ../mail-worker/dist/assets/index-UpNCMScH.js                        2.16 kB │ gzip:   1.06 kB
+[custom build] 
+[custom build] ../mail-worker/dist/assets/index-C_IP68uu.js                        2.28 kB │ gzip:   1.11 kB
+[custom build] ../mail-worker/dist/assets/file-utils-CwLBMNjj.js                   2.29 kB │ gzip:   1.20 kB
+[custom build] ../mail-worker/dist/assets/index-DMWN1jX8.js                        2.83 kB │ gzip:   1.32 kB
+[custom build] ../mail-worker/dist/assets/index-B8JAkg10.js                        4.44 kB │ gzip:   1.77 kB
+[custom build] ../mail-worker/dist/assets/el-empty-t1W179W0.js                     4.68 kB │ gzip:   1.68 kB
+[custom build] ../mail-worker/dist/assets/el-radio-group-NJhnRpbU.js               5.68 kB │ gzip:   2.30 kB
+[custom build] ../mail-worker/dist/assets/omit-CjbGOjWI.js                         5.75 kB │ gzip:   2.37 kB
+[custom build] ../mail-worker/dist/assets/index-BZG4N9xq.js                        5.83 kB │ gzip:   2.72 kB
+[custom build] ../mail-worker/dist/assets/day-B7aYYnHh.js                          6.76 kB │ gzip:   2.94 kB
+[custom build] ../mail-worker/dist/assets/el-input-number-BZlavJMh.js              6.88 kB │ gzip:   2.81 kB
+[custom build] ../mail-worker/dist/assets/dayjs.min-DBz39E31.js                    7.16 kB │ gzip:   3.12 kB
+[custom build] ../mail-worker/dist/assets/el-image-viewer-qt7qW07U.js              7.22 kB │ gzip:   2.93 kB
+[custom build] ../mail-worker/dist/assets/el-avatar-4QXD33jP.js                    7.60 kB │ gzip:   3.23 kB
+[custom build] ../mail-worker/dist/assets/index-DGxnweMR.js                        7.77 kB │ gzip:   2.91 kB
+[custom build] ../mail-worker/dist/assets/index-HjSvQXrv.js                        8.60 kB │ gzip:   3.28 kB
+[custom build] ../mail-worker/dist/assets/index-wzxX4Bvo.js                        9.63 kB │ gzip:   3.94 kB
+[custom build] ../mail-worker/dist/assets/el-scrollbar-NEBsaT2S.js                 9.68 kB │ gzip:   3.97 kB
+[custom build] ../mail-worker/dist/assets/el-checkbox-CndOQ0K6.js                  9.93 kB │ gzip:   3.55 kB
+[custom build] ../mail-worker/dist/assets/index-BqNoQmBu.js                       11.34 kB │ gzip:   4.26 kB
+[custom build] ../mail-worker/dist/assets/el-input-tag-B545BPbX.js                11.95 kB │ gzip:   4.59 kB
+[custom build] ../mail-worker/dist/assets/index-GCMV5q8e.js                       12.43 kB │ gzip:   3.87 kB
+[custom build] ../mail-worker/dist/assets/el-dropdown-item-Dcklcx0b.js            16.08 kB │ gzip:   5.50 kB
+[custom build] ../mail-worker/dist/assets/iconify-BjlBdmmG.js                     18.45 kB │ gzip:   7.15 kB
+[custom build] ../mail-worker/dist/assets/index-CD9apu-S.js                       19.76 kB │ gzip:   6.91 kB
+[custom build] ../mail-worker/dist/assets/index-BvKwjHPq.js                       25.46 kB │ gzip:   9.33 kB
+[custom build] ../mail-worker/dist/assets/index-DQy8n4TX.js                       26.00 kB │ gzip:   8.91 kB
+[custom build] ../mail-worker/dist/assets/index-DDGif_iV.js                       36.21 kB │ gzip:  10.66 kB
+[custom build] ../mail-worker/dist/assets/el-select-BLj4XqWl.js                   41.34 kB │ gzip:  14.20 kB
+[custom build] ../mail-worker/dist/assets/el-input-BtT8qHxa.js                    42.32 kB │ gzip:  15.01 kB
+[custom build] ../mail-worker/dist/assets/index-COFJvQ2B.js                       42.33 kB │ gzip:  13.99 kB
+[custom build] ../mail-worker/dist/assets/index-DXYIphfp.js                       52.81 kB │ gzip:  17.70 kB
+[custom build] ../mail-worker/dist/assets/index-BhY6mdQV.js                       62.19 kB │ gzip:  20.49 kB
+[custom build] ../mail-worker/dist/assets/el-table-column-Btp5FnSn.js             76.52 kB │ gzip:  26.65 kB
+[custom build] ../mail-worker/dist/assets/index-BBbcFHs0.js                       77.58 kB │ gzip:  21.16 kB
+[custom build] ../mail-worker/dist/assets/db-JxVnkQT6.js                          95.57 kB │ gzip:  32.01 kB
+[custom build] ../mail-worker/dist/assets/el-date-picker-panel-DevJrY2K.js        99.63 kB │ gzip:  29.55 kB
+[custom build] ../mail-worker/dist/assets/index-DfhtzLbY.js                      302.11 kB │ gzip: 112.84 kB
+[custom build] ../mail-worker/dist/assets/index-ioL-haT0.js                      556.01 kB │ gzip: 187.81 kB
+[custom build] 
+[custom build] 
+[custom build] (!) Some chunks are larger than 500 kB after minification. Consider:
+[custom build] - Using dynamic import() to code-split the application
+[custom build] - Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+[custom build] - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+[custom build] 
+[custom build] ✓ built in 12.32s
+[custom build] 
+[custom build] Browserslist: browsers data (caniuse-lite) is 12 months old. Please run:
+[custom build]   npx update-browserslist-db@latest
+[custom build]   Why you should do it regularly: https://github.com/browserslist/update-db#readme
+[custom build] 
+[custom build] 
+[custom build] PWA v1.0.3
+[custom build] mode      generateSW
+[custom build] precache  2 entries (0.00 KiB)
+[custom build] files generated
+[custom build]   ../mail-worker/dist/sw.js
+[custom build]   ../mail-worker/dist/workbox-1ec72418.js
+[custom build] 
+✨ Read 290 files from the assets directory C:\Users\xiaoasi\Desktop\email\cloud-mail-new\mail-worker\dist
+Total Upload: 3010.02 KiB / gzip: 618.60 KiB
+Your Worker has access to the following bindings:
+Binding            Resource      
+env.ai             AI            
+env.assets         Assets        
+
+--dry-run: exiting now.
+EXIT_CODE=0
+
+===== RELAY_DRY_RUN =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new\mail-relay-worker
+? Verifying lockfile against supply-chain policies (91 entries)...
+Lockfile is up to date, resolution step is skipped
+Already up to date
+✓ Lockfile passes supply-chain policies (91 entries in 2.5s)
+
+.../esbuild@0.28.1/node_modules/esbuild postinstall$ node install.js
+.../node_modules/workerd postinstall$ node install.js
+.../esbuild@0.28.1/node_modules/esbuild postinstall: Done
+.../node_modules/workerd postinstall: Done
+Done in 3.7s using pnpm v11.8.0
+
+ ⛅️ wrangler 4.123.0
+────────────────────
+
+Cloudflare collects anonymous telemetry about your usage of Wrangler. Learn more at https://github.com/cloudflare/workers-sdk/tree/main/packages/wrangler/telemetry.md
+Total Upload: 5.43 KiB / gzip: 1.97 KiB
+No bindings found.
+--dry-run: exiting now.
+EXIT_CODE=0
+
+===== DOCKERFILE_LINT =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new
+
+File:   Dockerfile
+Issues: None found 👍
+
+EXIT_CODE=0
+
+===== YAML_PARSE =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new
+  File "<string>", line 1
+    import yaml; files=['docker-compose.yml','.github/workflows/docker-image.yml']; [print(f'{p}: {type(yaml.safe_load(open(p, encoding=\
+                                                                                                                           ^
+SyntaxError: '(' was never closed
+EXIT_CODE=1
+
+OVERALL=FAIL
+
+===== YAML_PARSE_RETRY =====
+WORKDIR=C:\Users\xiaoasi\Desktop\email\cloud-mail-new
+docker-compose.yml: dict OK
+.github/workflows/docker-image.yml: dict OK
+EXIT_CODE=0
+
+OVERALL=PASS
+
+===== FINAL_STATIC_CHECKS =====
+COMMAND=git diff --check
+warning: in the working copy of '.gitignore', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mail-worker/package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mail-worker/pnpm-lock.yaml', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mail-worker/src/hono/webs.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mail-worker/src/index.js', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'mail-worker/src/security/security.js', LF will be replaced by CRLF the next time Git touches it
+EXIT_CODE=0
+COMMAND=docker version
+DOCKER_CLI=NOT_INSTALLED
+EXIT_CODE=127
+
+===== PATCH_AND_ROLLBACK =====
+COMMAND=git diff --binary --output=artifacts/self-hosted.patch -- . ':(exclude)artifacts/**'
+PATCH_SIZE=153908
+PATCH_SHA256=0BC452B52035F3D23BC0FAA5B76EA9F779B96BD8898D87616000A6412668C9EA
+EXIT_CODE=0
+COMMAND=powershell -ExecutionPolicy Bypass -File scripts/rollback-self-hosted.ps1
+ROLLBACK_CHECK=PASS
+Run with -Apply to reverse the self-hosted changes.
+EXIT_CODE=0
+
+===== FINAL_PATCH_REFRESH =====
+PATCH_SIZE=154129
+PATCH_SHA256=2FAD504C60C6AF5F995B74ECBE63C642A73EDE1B844F14266287A3E874356981
+ROLLBACK_CHECK=PASS
+Run with -Apply to reverse the self-hosted changes.
+EXIT_CODE=0
+
+===== FINAL_PATCH_REFRESH_2 =====
+PATCH_SIZE=154188
+PATCH_SHA256=F7488CF2BFD6E303AD0C5DC3FC49EA021661DFDEE44CD67A5434F326DD9F4CC4
+ROLLBACK_CHECK=PASS
+Run with -Apply to reverse the self-hosted changes.
+EXIT_CODE=0
+
+===== FINAL_SUMMARY =====
+BRANCH=refactor/self-hosted-runtime
+BROKER_PRIMARY_STATUS=CLEAN
+BROKER_REFERENCE_STATUS=CLEAN
+SOURCE_TEST_BUILD_DRY_RUN=PASS
+ROLLBACK_CHECK=PASS
+DOCKER_ENGINE_BUILD=SKIPPED_DOCKER_CLI_NOT_INSTALLED
+FINAL_RESULT=PASS_WITHOUT_LOCAL_DOCKER_ENGINE

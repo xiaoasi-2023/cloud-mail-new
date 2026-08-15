@@ -23,5 +23,8 @@ dist
 
 mail-vue/node_modules
 mail-vue/dist
+mail-worker/data
+mail-worker/dist-server
+mail-worker/.runtime-*
 .wrangler
 .venv

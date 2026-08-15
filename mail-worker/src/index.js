@@ -1,11 +1,7 @@
 import app from './hono/webs';
 import { email } from './email/email';
-import userService from './service/user-service';
-import verifyRecordService from './service/verify-record-service';
-import emailService from './service/email-service';
 import kvObjService from './service/kv-obj-service';
-import oauthService from "./service/oauth-service";
-import analysisService from './service/analysis-service';
+import { runScheduledJob } from './runtime/scheduled-jobs';
 export default {
 	 async fetch(req, env, ctx) {
 
@@ -25,15 +21,6 @@ export default {
 	},
 	email: email,
 	async scheduled(c, env, ctx) {
-		if (c.cron === '*/30 * * * *') {
-			await analysisService.refreshEchartsCache({ env })
-			return;
-		}
-
-		await verifyRecordService.clearRecord({ env })
-		await userService.resetDaySendCount({ env })
-		await emailService.completeReceiveAll({ env })
-		await oauthService.clearNoBindOathUser({ env })
-		await analysisService.refreshEchartsCache({ env })
+		await runScheduledJob(c.cron, env);
 	},
 };

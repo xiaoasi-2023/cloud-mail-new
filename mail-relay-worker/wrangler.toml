@@ -1,0 +1,16 @@
+name = "cloudmail-email-relay"
+main = "src/index.js"
+compatibility_date = "2025-06-04"
+keep_vars = true
+
+[observability]
+enabled = true
+
+[vars]
+# Full public URL of the self-hosted endpoint.
+# INTERNAL_EMAIL_INGEST_URL = "https://mail.example.com/api/internal/email/ingest"
+# INTERNAL_EMAIL_MAX_BYTES = "26214400"
+# INTERNAL_EMAIL_TIMEOUT_MS = "20000"
+#
+# Configure the shared secret with:
+# npx wrangler secret put INTERNAL_EMAIL_SECRET

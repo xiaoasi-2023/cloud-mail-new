@@ -16,6 +16,7 @@ const exclude = [
 	'/webhooks',
 	'/init',
 	'/public/genToken',
+	'/internal/email/ingest',
 	'/telegram',
 	'/test',
 	'/oauth'

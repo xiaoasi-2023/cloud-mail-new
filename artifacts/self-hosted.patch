@@ -1,0 +1,4749 @@
+diff --git a/.dockerignore b/.dockerignore
+new file mode 100644
+index 0000000..8116311
+--- /dev/null
++++ b/.dockerignore
+@@ -0,0 +1,12 @@
++.git
++.github
++.idea
++.vscode
++**/node_modules
++**/dist
++**/dist-server
++**/.runtime-*
++**/.wrangler
++mail-worker/data
++*.log
++.env
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..fe427fe
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,34 @@
++# 阿里云 ACR 自动构建后的镜像。生产环境建议固定版本标签。
++IMAGE_NAME=registry.cn-hangzhou.aliyuncs.com/jiangshitong/cloud-mail-new:latest
++HTTP_PORT=8787
++
++# Cloud Mail 基础配置。
++ADMIN_EMAIL=admin@example.com
++JWT_SECRET=replace-with-at-least-48-byte-random-secret
++MAIL_DOMAINS=["example.com"]
++
++# Cloudflare Email Routing Relay Worker 与服务器共用的 HMAC 密钥。
++INTERNAL_EMAIL_SECRET=replace-with-at-least-48-byte-relay-secret
++INTERNAL_EMAIL_MAX_BYTES=26214400
++INTERNAL_EMAIL_MAX_SKEW_SECONDS=300
++
++# 本地持久化。Compose 已将 /data 映射到命名卷。
++DATA_DIR=/data
++DB_PATH=/data/cloud-mail.sqlite
++KV_DIR=/data/kv
++OBJECT_DIR=/data/objects
++AUTO_INIT_DATABASE=true
++
++# Node 服务和任务配置。
++HOST=0.0.0.0
++PORT=8787
++DAILY_JOB_HOUR=0
++ORM_LOG=false
++ANALYSIS_CACHE=false
++PROJECT_LINK=true
++
++# 可选 LinuxDo OAuth。
++LINUXDO_SWITCH=false
++LINUXDO_CLIENT_ID=
++LINUXDO_CLIENT_SECRET=
++LINUXDO_CALLBACK_URL=
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000..80bd3c2
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,6 @@
++*.sh text eol=lf
++Dockerfile text eol=lf
++*.yml text eol=lf
++*.yaml text eol=lf
++artifacts/*.patch binary
++artifacts/verification.txt binary
+diff --git a/.github/workflows/docker-image.yml b/.github/workflows/docker-image.yml
+new file mode 100644
+index 0000000..3c6eb83
+--- /dev/null
++++ b/.github/workflows/docker-image.yml
+@@ -0,0 +1,46 @@
++name: Build Docker Image
++
++on:
++  workflow_dispatch:
++  push:
++    branches:
++      - main
++      - refactor/self-hosted-runtime
++    paths:
++      - Dockerfile
++      - docker-entrypoint.sh
++      - mail-worker/**
++      - mail-vue/**
++      - .github/workflows/docker-image.yml
++
++permissions:
++  contents: read
++
++jobs:
++  build:
++    runs-on: ubuntu-latest
++    env:
++      REGISTRY: ${{ vars.ALIYUN_REGISTRY || 'registry.cn-hangzhou.aliyuncs.com' }}
++      NAMESPACE: ${{ vars.ALIYUN_NAMESPACE || 'jiangshitong' }}
++      IMAGE: cloud-mail-new
++    steps:
++      - uses: actions/checkout@v4
++
++      - uses: docker/setup-buildx-action@v3
++
++      - uses: docker/login-action@v3
++        with:
++          registry: ${{ env.REGISTRY }}
++          username: ${{ secrets.ALIYUN_USERNAME }}
++          password: ${{ secrets.ALIYUN_PASSWORD }}
++
++      - uses: docker/build-push-action@v6
++        with:
++          context: .
++          file: ./Dockerfile
++          push: true
++          tags: |
++            ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/${{ env.IMAGE }}:latest
++            ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/${{ env.IMAGE }}:${{ github.sha }}
++          cache-from: type=gha
++          cache-to: type=gha,mode=max
+diff --git a/.gitignore b/.gitignore
+index 8686033..54c655d 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -23,5 +23,8 @@ dist
+ 
+ mail-vue/node_modules
+ mail-vue/dist
++mail-worker/data
++mail-worker/dist-server
++mail-worker/.runtime-*
+ .wrangler
+ .venv
+diff --git a/Dockerfile b/Dockerfile
+new file mode 100644
+index 0000000..22a0713
+--- /dev/null
++++ b/Dockerfile
+@@ -0,0 +1,64 @@
++FROM node:22-bookworm-slim AS build
++
++ENV COREPACK_INTEGRITY_KEYS=0
++WORKDIR /src
++
++RUN corepack enable \
++    && corepack prepare pnpm@11.8.0 --activate \
++    && apt-get update \
++    && apt-get install -y --no-install-recommends python3 make g++ \
++    && rm -rf /var/lib/apt/lists/*
++
++COPY mail-vue/package.json mail-vue/pnpm-lock.yaml mail-vue/pnpm-workspace.yaml ./mail-vue/
++COPY mail-worker/package.json mail-worker/pnpm-lock.yaml mail-worker/pnpm-workspace.yaml ./mail-worker/
++
++RUN pnpm --dir mail-vue install --frozen-lockfile \
++    && pnpm --dir mail-worker install --frozen-lockfile
++
++COPY mail-vue ./mail-vue
++COPY mail-worker ./mail-worker
++
++RUN pnpm --dir mail-vue run build \
++    && pnpm --dir mail-worker run build:node
++
++
++FROM node:22-bookworm-slim
++
++LABEL org.opencontainers.image.title="Cloud Mail Self-Hosted" \
++    org.opencontainers.image.description="Self-hosted Cloud Mail with SQLite and Email Routing relay" \
++    org.opencontainers.image.source="https://github.com/xiaoasi-2023/cloud-mail-new"
++
++ENV NODE_ENV=production \
++    WORKER_ROOT=/app/mail-worker \
++    DATA_DIR=/data \
++    HOST=0.0.0.0 \
++    PORT=8787 \
++    COREPACK_INTEGRITY_KEYS=0
++
++WORKDIR /app/mail-worker
++
++RUN corepack enable \
++    && corepack prepare pnpm@11.8.0 --activate \
++    && apt-get update \
++    && apt-get install -y --no-install-recommends ca-certificates gosu \
++    && rm -rf /var/lib/apt/lists/* \
++    && groupadd --system --gid 10001 cloudmail \
++    && useradd --system --uid 10001 --gid cloudmail --no-create-home cloudmail \
++    && mkdir -p /data
++
++COPY mail-worker/package.json mail-worker/pnpm-lock.yaml mail-worker/pnpm-workspace.yaml ./
++RUN pnpm install --prod --frozen-lockfile \
++    && pnpm store prune
++
++COPY --from=build /src/mail-worker/dist ./dist
++COPY --from=build /src/mail-worker/dist-server ./dist-server
++COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
++
++RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
++    && chown -R cloudmail:cloudmail /app/mail-worker /data
++
++EXPOSE 8787
++VOLUME ["/data"]
++
++ENTRYPOINT ["docker-entrypoint.sh"]
++CMD ["node", "dist-server/node-entry.cjs"]
+diff --git a/doc/self-hosted-deployment.md b/doc/self-hosted-deployment.md
+new file mode 100644
+index 0000000..8e79ad1
+--- /dev/null
++++ b/doc/self-hosted-deployment.md
+@@ -0,0 +1,83 @@
++# Cloud Mail 自托管部署
++
++## 组成
++
++- `cloud-mail-new`：Node/Hono 服务、Vue 前端、本地 SQLite、KV 和对象存储。
++- `mail-relay-worker`：Cloudflare Email Routing 轻量转发 Worker。
++- `cloudmail-token-broker`：保持独立，通过 Cloud Mail Public API 对接本服务。
++
++## 阿里云 ACR 自动构建
++
++在阿里云容器镜像服务中创建仓库 `cloud-mail-new`，代码源选择本 Git 仓库：
++
++- 构建上下文：`/`
++- Dockerfile：`/Dockerfile`
++- 构建分支：部署时使用的分支
++- 镜像版本：`latest`
++
++也可以使用 `.github/workflows/docker-image.yml` 推送镜像，需要配置：
++
++- Secret `ALIYUN_USERNAME`
++- Secret `ALIYUN_PASSWORD`
++- 可选 Variable `ALIYUN_REGISTRY`
++- 可选 Variable `ALIYUN_NAMESPACE`
++
++## 服务器部署
++
++```bash
++cp .env.example .env
++# 修改 ADMIN_EMAIL、JWT_SECRET、MAIL_DOMAINS、INTERNAL_EMAIL_SECRET
++docker compose pull
++docker compose up -d
++docker compose ps
++curl http://127.0.0.1:8787/healthz
++```
++
++数据保存在 Docker 命名卷 `cloud-mail-new-data`：
++
++- SQLite：`/data/cloud-mail.sqlite`
++- 本地 KV：`/data/kv`
++- 邮件附件和背景资源：`/data/objects`
++
++## Email Routing Relay
++
++进入 `mail-relay-worker`，配置：
++
++```bash
++npx wrangler secret put INTERNAL_EMAIL_SECRET
++```
++
++在 `wrangler.toml` 或 Cloudflare 控制台配置：
++
++- `INTERNAL_EMAIL_INGEST_URL=https://你的域名/api/internal/email/ingest`
++- `INTERNAL_EMAIL_MAX_BYTES=26214400`
++- `INTERNAL_EMAIL_TIMEOUT_MS=20000`
++
++部署：
++
++```bash
++pnpm install
++pnpm deploy
++```
++
++然后把 Email Routing 规则指向该 Worker。
++
++## Broker 对接
++
++在 `cloudmail-token-broker` 管理端新增 Cloud Mail 实例：
++
++- 同一 Docker 网络：`http://cloud-mail-new:8787`
++- 跨服务器：`https://你的 Cloud Mail 域名`
++
++Public API 保持：
++
++- `/api/public/genToken`
++- `/api/public/addUser`
++- `/api/public/emailList`
++
++## 回滚
++
++1. 将 Email Routing 规则切回旧 Cloudflare Worker。
++2. 将服务器 `.env` 中的 `IMAGE_NAME` 改回上一个镜像标签。
++3. 执行 `docker compose pull && docker compose up -d`。
++4. 数据卷保持不动，回滚镜像不会清除 SQLite、KV 或附件。
+diff --git a/docker-compose.yml b/docker-compose.yml
+new file mode 100644
+index 0000000..c5e885b
+--- /dev/null
++++ b/docker-compose.yml
+@@ -0,0 +1,38 @@
++services:
++  cloud-mail-new:
++    image: ${IMAGE_NAME:?please set IMAGE_NAME in .env}
++    pull_policy: always
++    container_name: cloud-mail-new
++    restart: unless-stopped
++    env_file:
++      - .env
++    ports:
++      - "127.0.0.1:${HTTP_PORT:-8787}:8787"
++    volumes:
++      - cloud-mail-data:/data
++    security_opt:
++      - no-new-privileges:true
++    read_only: true
++    tmpfs:
++      - /tmp:size=32m,mode=1777
++    healthcheck:
++      test:
++        - CMD-SHELL
++        - >-
++          node -e "fetch('http://127.0.0.1:8787/healthz')
++          .then(async response => { const body = await response.json();
++          if (!response.ok || body.ok !== true) process.exit(1); })
++          .catch(() => process.exit(1))"
++      interval: 30s
++      timeout: 5s
++      retries: 3
++      start_period: 30s
++    logging:
++      driver: json-file
++      options:
++        max-size: "20m"
++        max-file: "3"
++
++volumes:
++  cloud-mail-data:
++    name: cloud-mail-new-data
+diff --git a/docker-entrypoint.sh b/docker-entrypoint.sh
+new file mode 100644
+index 0000000..971481f
+--- /dev/null
++++ b/docker-entrypoint.sh
+@@ -0,0 +1,7 @@
++#!/bin/sh
++set -eu
++
++mkdir -p "${DATA_DIR:-/data}"
++chown -R cloudmail:cloudmail "${DATA_DIR:-/data}"
++
++exec gosu cloudmail "$@"
+diff --git a/mail-relay-worker/README.md b/mail-relay-worker/README.md
+new file mode 100644
+index 0000000..16ed6cf
+--- /dev/null
++++ b/mail-relay-worker/README.md
+@@ -0,0 +1,53 @@
++# CloudMail Email Routing relay
++
++This Cloudflare Email Worker forwards the original RFC 822/MIME message to the
++self-hosted CloudMail HTTP endpoint. It does not use D1, KV, or R2.
++
++## Configuration
++
++- `INTERNAL_EMAIL_INGEST_URL` (required): full HTTPS URL ending in
++  `/api/internal/email/ingest`.
++- `INTERNAL_EMAIL_SECRET` (required secret): shared HMAC key. Configure the
++  same value on the self-hosted CloudMail service.
++- `INTERNAL_EMAIL_MAX_BYTES` (optional): maximum raw message size, default
++  `26214400`.
++- `INTERNAL_EMAIL_TIMEOUT_MS` (optional): upstream timeout, default `20000`.
++
++The self-hosted service also accepts:
++
++- `INTERNAL_EMAIL_MAX_SKEW_SECONDS` (optional): timestamp/replay window,
++  default `300`.
++- `INTERNAL_EMAIL_MAX_BYTES` (optional): server-side size limit.
++
++## Signed protocol
++
++`POST INTERNAL_EMAIL_INGEST_URL` uses `Content-Type: message/rfc822`; the request body
++is the unmodified raw MIME message.
++
++Headers:
++
++- `X-CloudMail-Timestamp`: Unix timestamp in seconds.
++- `X-CloudMail-Nonce`: random UUID used for replay detection.
++- `X-CloudMail-From` / `X-CloudMail-To`: percent-encoded envelope addresses.
++- `X-CloudMail-Signature`: `v1=<hex HMAC-SHA256>`.
++
++The HMAC input is the UTF-8 prefix below followed immediately by the raw MIME
++bytes:
++
++```text
++cloudmail-email-relay-v1\n
++TIMESTAMP\n
++NONCE\n
++FROM\n
++TO\n
++RAW_MIME_BYTES
++```
++
++The server returns one of:
++
++- `{"action":"accept"}`
++- `{"action":"reject","reason":"..."}`
++- `{"action":"forward","recipients":[{"to":"target@example.com"}]}`
++
++Bind the deployed Worker to the required Email Routing rule after the
++self-hosted endpoint is reachable and both sides use the same secret.
+diff --git a/mail-relay-worker/package.json b/mail-relay-worker/package.json
+new file mode 100644
+index 0000000..82c3baa
+--- /dev/null
++++ b/mail-relay-worker/package.json
+@@ -0,0 +1,14 @@
++{
++	"name": "cloudmail-email-relay",
++	"version": "1.0.0",
++	"private": true,
++	"type": "module",
++	"scripts": {
++		"dev": "wrangler dev",
++		"deploy": "wrangler deploy",
++		"test": "node --test"
++	},
++	"devDependencies": {
++		"wrangler": "^4.90.0"
++	}
++}
+diff --git a/mail-relay-worker/pnpm-lock.yaml b/mail-relay-worker/pnpm-lock.yaml
+new file mode 100644
+index 0000000..02075df
+--- /dev/null
++++ b/mail-relay-worker/pnpm-lock.yaml
+@@ -0,0 +1,888 @@
++lockfileVersion: '9.0'
++
++settings:
++  autoInstallPeers: true
++  excludeLinksFromLockfile: false
++
++importers:
++
++  .:
++    devDependencies:
++      wrangler:
++        specifier: ^4.90.0
++        version: 4.123.0
++
++packages:
++
++  '@cloudflare/kv-asset-handler@0.5.0':
++    resolution: {integrity: sha512-jxQYkj8dSIzc0cD6cMMNdOc1UVjqSqu8BZdor5s8cGjW2I8BjODt/kWPVdY+u9zj3ms75Q5qaZgnxUad83+eAg==}
++    engines: {node: '>=22.0.0'}
++
++  '@cloudflare/unenv-preset@2.16.1':
++    resolution: {integrity: sha512-ECxObrMfyTl5bhQf/lZCXwo5G6xX9IAUo+nDMKK4SZ8m4Jvvxp52vilxyySSWh2YTZz8+HQ07qGH/2rEom1vDw==}
++    peerDependencies:
++      unenv: 2.0.0-rc.24
++      workerd: '>1.20260305.0 <2.0.0-0'
++    peerDependenciesMeta:
++      workerd:
++        optional: true
++
++  '@cloudflare/workerd-darwin-64@1.20260811.1':
++    resolution: {integrity: sha512-i5jqz+ywtOefr0AJbiAc8qxBLfSim/B0WJG7aW3B+pWnoVfMJdUQvi+BWcFKZJ0MoCci3KadTx6g31VfuEEqpQ==}
++    engines: {node: '>=16'}
++    cpu: [x64]
++    os: [darwin]
++
++  '@cloudflare/workerd-darwin-arm64@1.20260811.1':
++    resolution: {integrity: sha512-NoOUM/nvaDdm2Onlnz33FikWjtatzulNtvwvy4xs0IrHaTCHwC0c8NwIt6s+AI13FkDs02/vm2I3GTPLCT9+hQ==}
++    engines: {node: '>=16'}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@cloudflare/workerd-linux-64@1.20260811.1':
++    resolution: {integrity: sha512-sdYq2jL1AD1supa3fsi5O4zTB28wSjvTHj7Migh6/ts8EROPdvrSwv+rdGHhv8HJNAz/wbIAY3wZsi1Rw4uUIg==}
++    engines: {node: '>=16'}
++    cpu: [x64]
++    os: [linux]
++
++  '@cloudflare/workerd-linux-arm64@1.20260811.1':
++    resolution: {integrity: sha512-RIRv4shbu1kg05sD+DHTpSFCNnb5Dl2SkPDMUykqZa508tkPqe7VVw7gO0Q5msTBGyL0FfFrLuRxwwfA8u5Sow==}
++    engines: {node: '>=16'}
++    cpu: [arm64]
++    os: [linux]
++
++  '@cloudflare/workerd-windows-64@1.20260811.1':
++    resolution: {integrity: sha512-g6VquwjASlYAibcNW/0E6Zszht4qLkmnXOGwIjjRHl2A0Qz48kVeMcGvyH6eA0G9U3OzZojjYFpP+YeyQmmdjw==}
++    engines: {node: '>=16'}
++    cpu: [x64]
++    os: [win32]
++
++  '@cspotcode/source-map-support@0.8.1':
++    resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
++    engines: {node: '>=12'}
++
++  '@emnapi/runtime@1.11.3':
++    resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
++
++  '@esbuild/aix-ppc64@0.28.1':
++    resolution: {integrity: sha512-Svl7tq8k/08+p6CXPpRjQ1fKX+1odH/BQbb48fV6fj3CWHhsoIOoY87w1oHXm0qEpkIK3ZfVgp0hed3XBXzXMQ==}
++    engines: {node: '>=18'}
++    cpu: [ppc64]
++    os: [aix]
++
++  '@esbuild/android-arm64@0.28.1':
++    resolution: {integrity: sha512-34EGEbCIAgosYz6goLcopX6Mo7NyGv9tfwEM2/7Ce2VcVRk568iSvniGWcUXIy7wEDR1wzolcxcriFVrWYcwBg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [android]
++
++  '@esbuild/android-arm@0.28.1':
++    resolution: {integrity: sha512-0k2F129Xdio1TdJfzJ8sy1Q47vUD2NnwdhiAf7drUN1EBTfPf4hsFCtmMgu/6m8JSzsBrlmVjudMBQqOfG8usQ==}
++    engines: {node: '>=18'}
++    cpu: [arm]
++    os: [android]
++
++  '@esbuild/android-x64@0.28.1':
++    resolution: {integrity: sha512-dbwY7ltSMDWsRatcRpCnES4F+im88OCUgGZjy52shC7GqHRE/cYlxNbB4Z4UpJswpcc4Qxd2oE/ufM0p61IKng==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [android]
++
++  '@esbuild/darwin-arm64@0.28.1':
++    resolution: {integrity: sha512-TZbWkQY7kvTAXbXUT7uVACR5cMHsDiSz9z7ZKAX/RTq/WJEk3QyRr0wZpNhBDX+/0CtdqUIJlOiodQcta6tY3Q==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@esbuild/darwin-x64@0.28.1':
++    resolution: {integrity: sha512-zfdzgK9ACBNZLI/CyHTOx81SyNbM6YXn7rxSgX97VjyiPl9W1i4Ka4fgKECEoFCKGpvBj5qArWIGgQjOwkgskQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [darwin]
++
++  '@esbuild/freebsd-arm64@0.28.1':
++    resolution: {integrity: sha512-wG2EA8ENdEI0qhkSZMjfqrdY+ziCYCPMmtZjjIwOmXFjmyzEHn+UUxk5of+SYsjtfs3VpnlC7QLzSI5hY/rOAw==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [freebsd]
++
++  '@esbuild/freebsd-x64@0.28.1':
++    resolution: {integrity: sha512-i7dZ9vQgnvSCzi/rYCXNgtF/U+eKZNJBzu3eTQbRgHnM7tNSizLOkRFAl3qzVc/Op/u5YkHHa4pf/3DOYHthLQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [freebsd]
++
++  '@esbuild/linux-arm64@0.28.1':
++    resolution: {integrity: sha512-yHs+0uc8+nvEAfAfxrWQKK5peSNzBc4PegcMO0EJ2hT71uA7vB8Ihg2e77R2P7SG5uYjPbHlLLmve4LLLRCf0g==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [linux]
++
++  '@esbuild/linux-arm@0.28.1':
++    resolution: {integrity: sha512-qVXBOHQS+d5Y722GwJzJUtOLlX7km3CraOaGormF1pDtPd2C/l1SHRPgjLunLGe51Sh5YYWKMFDyV4SxgMQYTQ==}
++    engines: {node: '>=18'}
++    cpu: [arm]
++    os: [linux]
++
++  '@esbuild/linux-ia32@0.28.1':
++    resolution: {integrity: sha512-d1z4ZuP0ajrfz/FhGT4vv278rX8KnPPJx8i5+AtK7TYbx9Le9F1hyzurZpkEyjkGa9dUGhQow4C1NmeGvqxN2w==}
++    engines: {node: '>=18'}
++    cpu: [ia32]
++    os: [linux]
++
++  '@esbuild/linux-loong64@0.28.1':
++    resolution: {integrity: sha512-M5sRjUVZrkm1OAPR3dlOYzNmN+loZKGVi1VUQGrwuqLcbR6qeAz+famMhjASeH3YVKvZz+zT1jlh/keC3Rj/lg==}
++    engines: {node: '>=18'}
++    cpu: [loong64]
++    os: [linux]
++
++  '@esbuild/linux-mips64el@0.28.1':
++    resolution: {integrity: sha512-mRObBZeHh2OxcBFPWE/FjylkRgZdYuiTR3vaTozquCGOH14iP9oN4x4Ge81CoIDYQrXmIxpFumJBu5MtZpnQJQ==}
++    engines: {node: '>=18'}
++    cpu: [mips64el]
++    os: [linux]
++
++  '@esbuild/linux-ppc64@0.28.1':
++    resolution: {integrity: sha512-slScBsMAb3GFDcdrCgLwZtPYRoH2H/youv10QiZyRjmsP48fznoveWytSgCI/R0ZcUgpc0ZhIUEx6LHts8yrfQ==}
++    engines: {node: '>=18'}
++    cpu: [ppc64]
++    os: [linux]
++
++  '@esbuild/linux-riscv64@0.28.1':
++    resolution: {integrity: sha512-kw0owk1o0GFETUJyW0jc0G4Yzs0BHZn0JDZ8JRT088vjJYX777BAs1fDGxAC+q831qOs2DTC96mNsG2opdfyyQ==}
++    engines: {node: '>=18'}
++    cpu: [riscv64]
++    os: [linux]
++
++  '@esbuild/linux-s390x@0.28.1':
++    resolution: {integrity: sha512-/lAIjX8aYFRByhh6L5rYtPEDRqa9de/4V/juOXcta5frjvzXO4/sqEtyytse0g3zZFuWu5cDN0MkLz2qRDD2Ag==}
++    engines: {node: '>=18'}
++    cpu: [s390x]
++    os: [linux]
++
++  '@esbuild/linux-x64@0.28.1':
++    resolution: {integrity: sha512-u/anNYF2mmVOEDwLtnQ1wOr3EZ9sTNGLWrsYGYwHWzGA3Si84IOkHXlbWTD1NB+9/1lcnweYKO54uhxZydNzfA==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [linux]
++
++  '@esbuild/netbsd-arm64@0.28.1':
++    resolution: {integrity: sha512-oks0DYbLwWMmaakTsCb+zL4E+aHRVLom9IJZOAthMQEPiQmydXHkziYEsGYRx0uNV/IjEKGAV941JzH02pflqw==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [netbsd]
++
++  '@esbuild/netbsd-x64@0.28.1':
++    resolution: {integrity: sha512-aeL6lAnN89Hz43Mlh1G8ARasbuoYvSITDEx0tHh5b7jJnHcssqgjy9Yx430GDpmCa6OyrKoS0aNRjKundRizGg==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [netbsd]
++
++  '@esbuild/openbsd-arm64@0.28.1':
++    resolution: {integrity: sha512-MEFJe5C3R8pwXdZ5Y21oo6m7ePiS0d9pWucn99O/wvyJZChoIQKrQDxKrGeW8F5+T0okTHesAmDeiHDTIq0V/Q==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [openbsd]
++
++  '@esbuild/openbsd-x64@0.28.1':
++    resolution: {integrity: sha512-i/ZLIOafE0Z8cI/XANJAixoJL/uRAoS2xOA3rb0xN+KK0K177cMAsQYkzHtBrtMXAKuAc7HGgcWiZ/sRC1Nxgw==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [openbsd]
++
++  '@esbuild/openharmony-arm64@0.28.1':
++    resolution: {integrity: sha512-ge+Z7EXFNt2BO1oAMsVpiQ8EwndV9i1xXerAeTIK7AtPs3bKFXQM7nlRxDSIUIMeueR1CNXxqztLzdNeReKBJg==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [openharmony]
++
++  '@esbuild/sunos-x64@0.28.1':
++    resolution: {integrity: sha512-BEjgtECkL3vY+SaSQ6nzVfiALUeFxpawyp8Jmf5PtYhf1Ug40N1h/hxlhts+f1FvSvarEigdxS3BlSMI2PJLcQ==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [sunos]
++
++  '@esbuild/win32-arm64@0.28.1':
++    resolution: {integrity: sha512-lCv9eK/H6ZJWbE7bh2nw54CZ9M2nupBxJcTsdk/QQnWkdSjKGuxmmH8/GWrlT1eMmZfn4dGcCjRte397WqfQXA==}
++    engines: {node: '>=18'}
++    cpu: [arm64]
++    os: [win32]
++
++  '@esbuild/win32-ia32@0.28.1':
++    resolution: {integrity: sha512-zvb/mB2bSCoJOpoCBgYKKpX6YM6mJBlBUVUtVj41DlZJVEB6/0CKlRYxP5wWl1C1ILiCoAU5wZZ4q1P3qeS6Eg==}
++    engines: {node: '>=18'}
++    cpu: [ia32]
++    os: [win32]
++
++  '@esbuild/win32-x64@0.28.1':
++    resolution: {integrity: sha512-bm4Mowrv+GXMlpWX++EcXw/iLyd1o3+bJkC2DkWXYVvgZCqD/bSj9ctZeAMC3cIxgjRVR2Dufaiu4YPxr5gW1A==}
++    engines: {node: '>=18'}
++    cpu: [x64]
++    os: [win32]
++
++  '@img/colour@1.1.0':
++    resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
++    engines: {node: '>=18'}
++
++  '@img/sharp-darwin-arm64@0.35.2':
++    resolution: {integrity: sha512-eEieHsMksAW4IiO5NzauESRl2D2qz3J/kwUxUrSfV06A93eEaRfMpHXyUb1mAqrR7i8U9A0GRqE9pjn6u1Jjpg==}
++    engines: {node: '>=20.9.0'}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@img/sharp-darwin-x64@0.35.2':
++    resolution: {integrity: sha512-BaktuGPCeHJMARpodR8jK4uKiZrPAy9WrfQW0sdI37clracq8Bp01AYS3SZgi5FS/y5twa9t4+LIuuxQjqRrWw==}
++    engines: {node: '>=20.9.0'}
++    cpu: [x64]
++    os: [darwin]
++
++  '@img/sharp-freebsd-wasm32@0.35.2':
++    resolution: {integrity: sha512-YoAxdnd8hPUkvLHd3bWY+YA8nw3xM/RyRopYucNsWHVSan8NLVM3X2volsfoRDcXdUJPg6tXahSd7HXPK7lRnw==}
++    engines: {node: '>=20.9.0'}
++    os: [freebsd]
++
++  '@img/sharp-libvips-darwin-arm64@1.3.1':
++    resolution: {integrity: sha512-4V/M3roRMTYjiwZY9IOVQOE8OyeCxFAkYmyZDrZl51uOKjibm3oeEJ4WAmLxutAfzFbC9jqUiPs2gbnGflH+7g==}
++    cpu: [arm64]
++    os: [darwin]
++
++  '@img/sharp-libvips-darwin-x64@1.3.1':
++    resolution: {integrity: sha512-c0/DxItpJv2+dGhgycJBBgotdqruGYDvA79drdh0MD1dFpy7JzJ/PlXwi1H4rFf0eTy8tgbI91aHDnZIceY3jQ==}
++    cpu: [x64]
++    os: [darwin]
++
++  '@img/sharp-libvips-linux-arm64@1.3.1':
++    resolution: {integrity: sha512-JznefmcK9j1JKPz8AkQDh89kjojubyfOasWBPKfzMIhPwsgDy9evpE/naJTXXXmghS1iFwR8u/kTwh/I2/+GCw==}
++    cpu: [arm64]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-libvips-linux-arm@1.3.1':
++    resolution: {integrity: sha512-aGGy9aWzXgHBG7HNyQPWorZthlp7+x6fDRoPAQbGO3ThcttuTyKIx3NuSHb6zb4gBNq6/yNn9f1cy9nFKS/Vmg==}
++    cpu: [arm]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-libvips-linux-ppc64@1.3.1':
++    resolution: {integrity: sha512-1EkwGNCZk6iWNCMWqrvdJ+r1j0PT1zIz60CNPhYnJlK/zyeWqlsPZIe+ocBVqPF8k/Ssee/NCk+tE9Ryrko6ng==}
++    cpu: [ppc64]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-libvips-linux-riscv64@1.3.1':
++    resolution: {integrity: sha512-Ilays+w2bXdnxzxtQdmXR62u8o8GYa3eL4+Gr+1KiE4xperMZUslRaVPJwwPkzlHEjGfXAfRVAa/7CYCtSqsBw==}
++    cpu: [riscv64]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-libvips-linux-s390x@1.3.1':
++    resolution: {integrity: sha512-VfBwVHQTbRoj4XlpA/KLZ7ltgMpz+4WSejFzQ+GnoImjo1PtEJ59QB2qR1xQEeRPYIkNrPIm2L4cICMvz4C2ew==}
++    cpu: [s390x]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-libvips-linux-x64@1.3.1':
++    resolution: {integrity: sha512-+c8ukgwU62DS54nCAjw7keOfHUkmr0B5QHEdcOqRnodF/MNXJbVI8Eopoj4B/0H8Asr65I+A4Amrn7a85/md6A==}
++    cpu: [x64]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-libvips-linuxmusl-arm64@1.3.1':
++    resolution: {integrity: sha512-qlKb/pwbkAi1WMsJrYHk7CuDrd12s27U2QnRhFYUoJNrRCmkosMTttuRFat/DDB3IlDm5qE1TJgZ4JDnHX8Ldw==}
++    cpu: [arm64]
++    os: [linux]
++    libc: [musl]
++
++  '@img/sharp-libvips-linuxmusl-x64@1.3.1':
++    resolution: {integrity: sha512-yO21HwoUVLN8Qa+/SBjQLMYwBWAVJjeGPNe+hc0OUeMeifEtJqu5a1c4HayE1nNpDih9y3/KkoltfkDodmKAlg==}
++    cpu: [x64]
++    os: [linux]
++    libc: [musl]
++
++  '@img/sharp-linux-arm64@0.35.2':
++    resolution: {integrity: sha512-af12Pnd0ZGu2HfP8NayB0kk6eC/lrfbQE6HlR4jD+34wdJ1Vw9TF6TMn6ZvffT+WgqVsl0hRbmNvz2u/23VmwA==}
++    engines: {node: '>=20.9.0'}
++    cpu: [arm64]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-linux-arm@0.35.2':
++    resolution: {integrity: sha512-SE4kzF2mepn6z+6E7L6lsV8FzuLL6IPQdyX8ZiwROAG/G8td+hP/m7FsFPwidtrF19gvajuC9l6TxAVcsA4S7A==}
++    engines: {node: '>=20.9.0'}
++    cpu: [arm]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-linux-ppc64@0.35.2':
++    resolution: {integrity: sha512-hYSBm7zcNtDCozCxQHYZJiu63b/bXsgRZuOxCIBZsStMM9Vap47iFHdbX4kCvQsblPB/k+clhELpdQJHQLSHvg==}
++    engines: {node: '>=20.9.0'}
++    cpu: [ppc64]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-linux-riscv64@0.35.2':
++    resolution: {integrity: sha512-qQt0Kc13+Hoan/Awq/qMSQw3L+RI1NCRPgD5cUJ/1WSSmIoysLOc72jlRM3E0OHN9Yr313jgeQ2T+zW+F03QFA==}
++    engines: {node: '>=20.9.0'}
++    cpu: [riscv64]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-linux-s390x@0.35.2':
++    resolution: {integrity: sha512-E4fLLfRPzDLlEeDaTzI98OFLcv++WL5ChLLMwPoVd0CIoZQqupBSNbOisPL5am9XsbQ9T84+iiMpUvbFtkunbA==}
++    engines: {node: '>=20.9.0'}
++    cpu: [s390x]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-linux-x64@0.35.2':
++    resolution: {integrity: sha512-gi0zFJJRLswfCZmHtJdikXPOc5u7qamSOS3NHedLqLd4W8Q0NqjdBr6TTRIgsfFjqfTsHFgdfvJ9LwqSgcHiAA==}
++    engines: {node: '>=20.9.0'}
++    cpu: [x64]
++    os: [linux]
++    libc: [glibc]
++
++  '@img/sharp-linuxmusl-arm64@0.35.2':
++    resolution: {integrity: sha512-siWbOW1u6HFnFLrp0waKyW7VEf7jYvcDWdrXEFa8AkdAQgEvuu5Fz8/Y70w9EeqAdwDtfU012BhEHHaDqvQNzg==}
++    engines: {node: '>=20.9.0'}
++    cpu: [arm64]
++    os: [linux]
++    libc: [musl]
++
++  '@img/sharp-linuxmusl-x64@0.35.2':
++    resolution: {integrity: sha512-YBqMMcjDi4QGYiSn4vNOYBhmlC4z5AXqkOUUqI2e0AFA4urNv4ESgOgwNl3K+4etQhha0twXlzeF20bbULm9Yg==}
++    engines: {node: '>=20.9.0'}
++    cpu: [x64]
++    os: [linux]
++    libc: [musl]
++
++  '@img/sharp-wasm32@0.35.2':
++    resolution: {integrity: sha512-Mrv4JQNYVQ94xH+jzZ9r+gowleN8mv2FTgKT+PI6bx5C0G8TdNYndu161pg2i7uoBwxy2ImPMHrJOM2LZef7Bw==}
++    engines: {node: '>=20.9.0'}
++
++  '@img/sharp-webcontainers-wasm32@0.35.2':
++    resolution: {integrity: sha512-QNV27pxs9wpApEiCfvHM1RDoP1w1+2KrUWWDPEhEwg+latvOrfuhWrHWZKwdSFwU6jh3myjw/yOCRsUIuOft3g==}
++    engines: {node: '>=20.9.0'}
++    cpu: [wasm32]
++
++  '@img/sharp-win32-arm64@0.35.2':
++    resolution: {integrity: sha512-BiVRYc/t6/Vl3e1hBx0hugG4oN9Pydf4fgMSpxTQJmwGUg/YoXTWHiFeRymHfCZzifxu4F4rpk/I67D0LQ20wQ==}
++    engines: {node: '>=20.9.0'}
++    cpu: [arm64]
++    os: [win32]
++
++  '@img/sharp-win32-ia32@0.35.2':
++    resolution: {integrity: sha512-YYEhx9PImCC7T0tI8JDMi4DB9LwLCXCU5OWNYEXAxh5Q1ShKkyC6byxzoBJ3gEFDnH2lQckWuDe70G7mB2XJog==}
++    engines: {node: ^20.9.0}
++    cpu: [ia32]
++    os: [win32]
++
++  '@img/sharp-win32-x64@0.35.2':
++    resolution: {integrity: sha512-imoOyBcoM/iiUr4J6VPpCNjPnjvP/Gks95898yB8YqoGGYmHYbOyCuNv9FMhFgtaiHFGbHW8bxKqRV6VjtXThQ==}
++    engines: {node: '>=20.9.0'}
++    cpu: [x64]
++    os: [win32]
++
++  '@jridgewell/resolve-uri@3.1.2':
++    resolution: {integrity: sha512-bRISgCIjP20/tbWSPWMEi54QVPRZExkuD9lJL+UIxUKtwVJA8wW1Trb1jMs1RFXo1CBTNZ/5hpC9QvmKWdopKw==}
++    engines: {node: '>=6.0.0'}
++
++  '@jridgewell/sourcemap-codec@1.5.5':
++    resolution: {integrity: sha512-cYQ9310grqxueWbl+WuIUIaiUaDcj7WOq5fVhEljNVgRfOUhY9fy2zTvfoqWsnebh8Sl70VScFbICvJnLKB0Og==}
++
++  '@jridgewell/trace-mapping@0.3.9':
++    resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
++
++  '@poppinss/colors@4.1.6':
++    resolution: {integrity: sha512-H9xkIdFswbS8n1d6vmRd8+c10t2Qe+rZITbbDHHkQixH5+2x1FDGmi/0K+WgWiqQFKPSlIYB7jlH6Kpfn6Fleg==}
++
++  '@poppinss/dumper@0.6.5':
++    resolution: {integrity: sha512-NBdYIb90J7LfOI32dOewKI1r7wnkiH6m920puQ3qHUeZkxNkQiFnXVWoE6YtFSv6QOiPPf7ys6i+HWWecDz7sw==}
++
++  '@poppinss/exception@1.2.3':
++    resolution: {integrity: sha512-dCED+QRChTVatE9ibtoaxc+WkdzOSjYTKi/+uacHWIsfodVfpsueo3+DKpgU5Px8qXjgmXkSvhXvSCz3fnP9lw==}
++
++  '@sindresorhus/is@7.2.0':
++    resolution: {integrity: sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==}
++    engines: {node: '>=18'}
++
++  '@speed-highlight/core@1.2.24':
++    resolution: {integrity: sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==}
++
++  blake3-wasm@2.1.5:
++    resolution: {integrity: sha512-F1+K8EbfOZE49dtoPtmxUQrpXaBIl3ICvasLh+nJta0xkz+9kF/7uet9fLnwKqhDrmj6g+6K3Tw9yQPUg2ka5g==}
++
++  cookie@1.1.1:
++    resolution: {integrity: sha512-ei8Aos7ja0weRpFzJnEA9UHJ/7XQmqglbRwnf2ATjcB9Wq874VKH9kfjjirM6UhU2/E5fFYadylyhFldcqSidQ==}
++    engines: {node: '>=18'}
++
++  detect-libc@2.1.2:
++    resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
++    engines: {node: '>=8'}
++
++  error-stack-parser-es@1.0.5:
++    resolution: {integrity: sha512-5qucVt2XcuGMcEGgWI7i+yZpmpByQ8J1lHhcL7PwqCwu9FPP3VUXzT4ltHe5i2z9dePwEHcDVOAfSnHsOlCXRA==}
++
++  esbuild@0.28.1:
++    resolution: {integrity: sha512-HrJrvZv5ayxBzPfwphOoNzkzOIIlifzk0KJrGK2c8R4+LKpMtpYLQeUdjnwjWv/LZlkH2laZk+4w78pi99D4Vw==}
++    engines: {node: '>=18'}
++    hasBin: true
++
++  fsevents@2.3.3:
++    resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
++    engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
++    os: [darwin]
++
++  kleur@4.1.5:
++    resolution: {integrity: sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==}
++    engines: {node: '>=6'}
++
++  miniflare@5.20260811.1-alpha:
++    resolution: {integrity: sha512-DtOG0BeanIxs2sH0smFvExZD89cBQwGckbHiFkRJrrNAUu3NGClZkUxqu+zy7HYfKBAgq935EMY49vIPm3JVdA==}
++    engines: {node: '>=22.0.0'}
++
++  path-to-regexp@6.3.0:
++    resolution: {integrity: sha512-Yhpw4T9C6hPpgPeA28us07OJeqZ5EzQTkbfwuhsUg0c237RomFoETJgmp2sa3F/41gfLE6G5cqcYwznmeEeOlQ==}
++
++  pathe@2.0.3:
++    resolution: {integrity: sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==}
++
++  semver@7.8.5:
++    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
++    engines: {node: '>=10'}
++    hasBin: true
++
++  sharp@0.35.2:
++    resolution: {integrity: sha512-FVtFjtBCMiJS6yb5CX7Sop45WFMpeGw6oRKuJnXYgf/f1ms/D7LE/ZUSNxnW7rZ/dbslQWYkoqFHGPaDBtaK4w==}
++    engines: {node: '>=20.9.0'}
++
++  supports-color@10.2.2:
++    resolution: {integrity: sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g==}
++    engines: {node: '>=18'}
++
++  tslib@2.8.1:
++    resolution: {integrity: sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==}
++
++  undici@7.29.0:
++    resolution: {integrity: sha512-IDxfleLmmbSskfWSUATiN1nfn2rDuvnMOqb5CWR92iIfojA0Ud+ulOAAEQ57LPr9rWmsreUyf5lwyao+7GNNVw==}
++    engines: {node: '>=20.18.1'}
++
++  unenv@2.0.0-rc.24:
++    resolution: {integrity: sha512-i7qRCmY42zmCwnYlh9H2SvLEypEFGye5iRmEMKjcGi7zk9UquigRjFtTLz0TYqr0ZGLZhaMHl/foy1bZR+Cwlw==}
++
++  workerd@1.20260811.1:
++    resolution: {integrity: sha512-kh+FFm55JQ4ssxhHZV9VPdMQq3D1nHxNJgwxMtWGD4dGppJvLySdguTRDKgeNTvgq6heSz+6TTXyPSDGj8Yllw==}
++    engines: {node: '>=16'}
++    hasBin: true
++
++  wrangler@4.123.0:
++    resolution: {integrity: sha512-VXo2I1oa0x9aGAKIFPRSQPqTh0RBY5Ktl44YOhNmsJQFUdJKDA2vVTU6Xj+FC2koll6orJqWZN8jbXVIk9O67Q==}
++    engines: {node: '>=22.0.0'}
++    hasBin: true
++    peerDependencies:
++      '@cloudflare/workers-types': ^5.20260811.1
++    peerDependenciesMeta:
++      '@cloudflare/workers-types':
++        optional: true
++
++  ws@8.21.0:
++    resolution: {integrity: sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==}
++    engines: {node: '>=10.0.0'}
++    peerDependencies:
++      bufferutil: ^4.0.1
++      utf-8-validate: '>=5.0.2'
++    peerDependenciesMeta:
++      bufferutil:
++        optional: true
++      utf-8-validate:
++        optional: true
++
++  youch-core@0.3.3:
++    resolution: {integrity: sha512-ho7XuGjLaJ2hWHoK8yFnsUGy2Y5uDpqSTq1FkHLK4/oqKtyUU1AFbOOxY4IpC9f0fTLjwYbslUz0Po5BpD1wrA==}
++
++  youch@4.1.0-beta.10:
++    resolution: {integrity: sha512-rLfVLB4FgQneDr0dv1oddCVZmKjcJ6yX6mS4pU82Mq/Dt9a3cLZQ62pDBL4AUO+uVrCvtWz3ZFUL2HFAFJ/BXQ==}
++
++snapshots:
++
++  '@cloudflare/kv-asset-handler@0.5.0': {}
++
++  '@cloudflare/unenv-preset@2.16.1(unenv@2.0.0-rc.24)(workerd@1.20260811.1)':
++    dependencies:
++      unenv: 2.0.0-rc.24
++    optionalDependencies:
++      workerd: 1.20260811.1
++
++  '@cloudflare/workerd-darwin-64@1.20260811.1':
++    optional: true
++
++  '@cloudflare/workerd-darwin-arm64@1.20260811.1':
++    optional: true
++
++  '@cloudflare/workerd-linux-64@1.20260811.1':
++    optional: true
++
++  '@cloudflare/workerd-linux-arm64@1.20260811.1':
++    optional: true
++
++  '@cloudflare/workerd-windows-64@1.20260811.1':
++    optional: true
++
++  '@cspotcode/source-map-support@0.8.1':
++    dependencies:
++      '@jridgewell/trace-mapping': 0.3.9
++
++  '@emnapi/runtime@1.11.3':
++    dependencies:
++      tslib: 2.8.1
++    optional: true
++
++  '@esbuild/aix-ppc64@0.28.1':
++    optional: true
++
++  '@esbuild/android-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/android-arm@0.28.1':
++    optional: true
++
++  '@esbuild/android-x64@0.28.1':
++    optional: true
++
++  '@esbuild/darwin-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/darwin-x64@0.28.1':
++    optional: true
++
++  '@esbuild/freebsd-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/freebsd-x64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-arm@0.28.1':
++    optional: true
++
++  '@esbuild/linux-ia32@0.28.1':
++    optional: true
++
++  '@esbuild/linux-loong64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-mips64el@0.28.1':
++    optional: true
++
++  '@esbuild/linux-ppc64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-riscv64@0.28.1':
++    optional: true
++
++  '@esbuild/linux-s390x@0.28.1':
++    optional: true
++
++  '@esbuild/linux-x64@0.28.1':
++    optional: true
++
++  '@esbuild/netbsd-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/netbsd-x64@0.28.1':
++    optional: true
++
++  '@esbuild/openbsd-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/openbsd-x64@0.28.1':
++    optional: true
++
++  '@esbuild/openharmony-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/sunos-x64@0.28.1':
++    optional: true
++
++  '@esbuild/win32-arm64@0.28.1':
++    optional: true
++
++  '@esbuild/win32-ia32@0.28.1':
++    optional: true
++
++  '@esbuild/win32-x64@0.28.1':
++    optional: true
++
++  '@img/colour@1.1.0': {}
++
++  '@img/sharp-darwin-arm64@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-darwin-arm64': 1.3.1
++    optional: true
++
++  '@img/sharp-darwin-x64@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-darwin-x64': 1.3.1
++    optional: true
++
++  '@img/sharp-freebsd-wasm32@0.35.2':
++    dependencies:
++      '@img/sharp-wasm32': 0.35.2
++    optional: true
++
++  '@img/sharp-libvips-darwin-arm64@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-darwin-x64@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-linux-arm64@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-linux-arm@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-linux-ppc64@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-linux-riscv64@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-linux-s390x@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-linux-x64@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-linuxmusl-arm64@1.3.1':
++    optional: true
++
++  '@img/sharp-libvips-linuxmusl-x64@1.3.1':
++    optional: true
++
++  '@img/sharp-linux-arm64@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-linux-arm64': 1.3.1
++    optional: true
++
++  '@img/sharp-linux-arm@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-linux-arm': 1.3.1
++    optional: true
++
++  '@img/sharp-linux-ppc64@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-linux-ppc64': 1.3.1
++    optional: true
++
++  '@img/sharp-linux-riscv64@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-linux-riscv64': 1.3.1
++    optional: true
++
++  '@img/sharp-linux-s390x@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-linux-s390x': 1.3.1
++    optional: true
++
++  '@img/sharp-linux-x64@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-linux-x64': 1.3.1
++    optional: true
++
++  '@img/sharp-linuxmusl-arm64@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-linuxmusl-arm64': 1.3.1
++    optional: true
++
++  '@img/sharp-linuxmusl-x64@0.35.2':
++    optionalDependencies:
++      '@img/sharp-libvips-linuxmusl-x64': 1.3.1
++    optional: true
++
++  '@img/sharp-wasm32@0.35.2':
++    dependencies:
++      '@emnapi/runtime': 1.11.3
++    optional: true
++
++  '@img/sharp-webcontainers-wasm32@0.35.2':
++    dependencies:
++      '@img/sharp-wasm32': 0.35.2
++    optional: true
++
++  '@img/sharp-win32-arm64@0.35.2':
++    optional: true
++
++  '@img/sharp-win32-ia32@0.35.2':
++    optional: true
++
++  '@img/sharp-win32-x64@0.35.2':
++    optional: true
++
++  '@jridgewell/resolve-uri@3.1.2': {}
++
++  '@jridgewell/sourcemap-codec@1.5.5': {}
++
++  '@jridgewell/trace-mapping@0.3.9':
++    dependencies:
++      '@jridgewell/resolve-uri': 3.1.2
++      '@jridgewell/sourcemap-codec': 1.5.5
++
++  '@poppinss/colors@4.1.6':
++    dependencies:
++      kleur: 4.1.5
++
++  '@poppinss/dumper@0.6.5':
++    dependencies:
++      '@poppinss/colors': 4.1.6
++      '@sindresorhus/is': 7.2.0
++      supports-color: 10.2.2
++
++  '@poppinss/exception@1.2.3': {}
++
++  '@sindresorhus/is@7.2.0': {}
++
++  '@speed-highlight/core@1.2.24': {}
++
++  blake3-wasm@2.1.5: {}
++
++  cookie@1.1.1: {}
++
++  detect-libc@2.1.2: {}
++
++  error-stack-parser-es@1.0.5: {}
++
++  esbuild@0.28.1:
++    optionalDependencies:
++      '@esbuild/aix-ppc64': 0.28.1
++      '@esbuild/android-arm': 0.28.1
++      '@esbuild/android-arm64': 0.28.1
++      '@esbuild/android-x64': 0.28.1
++      '@esbuild/darwin-arm64': 0.28.1
++      '@esbuild/darwin-x64': 0.28.1
++      '@esbuild/freebsd-arm64': 0.28.1
++      '@esbuild/freebsd-x64': 0.28.1
++      '@esbuild/linux-arm': 0.28.1
++      '@esbuild/linux-arm64': 0.28.1
++      '@esbuild/linux-ia32': 0.28.1
++      '@esbuild/linux-loong64': 0.28.1
++      '@esbuild/linux-mips64el': 0.28.1
++      '@esbuild/linux-ppc64': 0.28.1
++      '@esbuild/linux-riscv64': 0.28.1
++      '@esbuild/linux-s390x': 0.28.1
++      '@esbuild/linux-x64': 0.28.1
++      '@esbuild/netbsd-arm64': 0.28.1
++      '@esbuild/netbsd-x64': 0.28.1
++      '@esbuild/openbsd-arm64': 0.28.1
++      '@esbuild/openbsd-x64': 0.28.1
++      '@esbuild/openharmony-arm64': 0.28.1
++      '@esbuild/sunos-x64': 0.28.1
++      '@esbuild/win32-arm64': 0.28.1
++      '@esbuild/win32-ia32': 0.28.1
++      '@esbuild/win32-x64': 0.28.1
++
++  fsevents@2.3.3:
++    optional: true
++
++  kleur@4.1.5: {}
++
++  miniflare@5.20260811.1-alpha:
++    dependencies:
++      '@cspotcode/source-map-support': 0.8.1
++      sharp: 0.35.2
++      undici: 7.29.0
++      workerd: 1.20260811.1
++      ws: 8.21.0
++      youch: 4.1.0-beta.10
++    transitivePeerDependencies:
++      - bufferutil
++      - utf-8-validate
++
++  path-to-regexp@6.3.0: {}
++
++  pathe@2.0.3: {}
++
++  semver@7.8.5: {}
++
++  sharp@0.35.2:
++    dependencies:
++      '@img/colour': 1.1.0
++      detect-libc: 2.1.2
++      semver: 7.8.5
++    optionalDependencies:
++      '@img/sharp-darwin-arm64': 0.35.2
++      '@img/sharp-darwin-x64': 0.35.2
++      '@img/sharp-freebsd-wasm32': 0.35.2
++      '@img/sharp-libvips-darwin-arm64': 1.3.1
++      '@img/sharp-libvips-darwin-x64': 1.3.1
++      '@img/sharp-libvips-linux-arm': 1.3.1
++      '@img/sharp-libvips-linux-arm64': 1.3.1
++      '@img/sharp-libvips-linux-ppc64': 1.3.1
++      '@img/sharp-libvips-linux-riscv64': 1.3.1
++      '@img/sharp-libvips-linux-s390x': 1.3.1
++      '@img/sharp-libvips-linux-x64': 1.3.1
++      '@img/sharp-libvips-linuxmusl-arm64': 1.3.1
++      '@img/sharp-libvips-linuxmusl-x64': 1.3.1
++      '@img/sharp-linux-arm': 0.35.2
++      '@img/sharp-linux-arm64': 0.35.2
++      '@img/sharp-linux-ppc64': 0.35.2
++      '@img/sharp-linux-riscv64': 0.35.2
++      '@img/sharp-linux-s390x': 0.35.2
++      '@img/sharp-linux-x64': 0.35.2
++      '@img/sharp-linuxmusl-arm64': 0.35.2
++      '@img/sharp-linuxmusl-x64': 0.35.2
++      '@img/sharp-webcontainers-wasm32': 0.35.2
++      '@img/sharp-win32-arm64': 0.35.2
++      '@img/sharp-win32-ia32': 0.35.2
++      '@img/sharp-win32-x64': 0.35.2
++
++  supports-color@10.2.2: {}
++
++  tslib@2.8.1:
++    optional: true
++
++  undici@7.29.0: {}
++
++  unenv@2.0.0-rc.24:
++    dependencies:
++      pathe: 2.0.3
++
++  workerd@1.20260811.1:
++    optionalDependencies:
++      '@cloudflare/workerd-darwin-64': 1.20260811.1
++      '@cloudflare/workerd-darwin-arm64': 1.20260811.1
++      '@cloudflare/workerd-linux-64': 1.20260811.1
++      '@cloudflare/workerd-linux-arm64': 1.20260811.1
++      '@cloudflare/workerd-windows-64': 1.20260811.1
++
++  wrangler@4.123.0:
++    dependencies:
++      '@cloudflare/kv-asset-handler': 0.5.0
++      '@cloudflare/unenv-preset': 2.16.1(unenv@2.0.0-rc.24)(workerd@1.20260811.1)
++      blake3-wasm: 2.1.5
++      esbuild: 0.28.1
++      miniflare: 5.20260811.1-alpha
++      path-to-regexp: 6.3.0
++      unenv: 2.0.0-rc.24
++      workerd: 1.20260811.1
++    optionalDependencies:
++      fsevents: 2.3.3
++    transitivePeerDependencies:
++      - bufferutil
++      - utf-8-validate
++
++  ws@8.21.0: {}
++
++  youch-core@0.3.3:
++    dependencies:
++      '@poppinss/exception': 1.2.3
++      error-stack-parser-es: 1.0.5
++
++  youch@4.1.0-beta.10:
++    dependencies:
++      '@poppinss/colors': 4.1.6
++      '@poppinss/dumper': 0.6.5
++      '@speed-highlight/core': 1.2.24
++      cookie: 1.1.1
++      youch-core: 0.3.3
+diff --git a/mail-relay-worker/pnpm-workspace.yaml b/mail-relay-worker/pnpm-workspace.yaml
+new file mode 100644
+index 0000000..02365ef
+--- /dev/null
++++ b/mail-relay-worker/pnpm-workspace.yaml
+@@ -0,0 +1,3 @@
++allowBuilds:
++  esbuild: true
++  workerd: true
+diff --git a/mail-relay-worker/src/index.js b/mail-relay-worker/src/index.js
+new file mode 100644
+index 0000000..62633f0
+--- /dev/null
++++ b/mail-relay-worker/src/index.js
+@@ -0,0 +1,148 @@
++const RELAY_PROTOCOL = 'cloudmail-email-relay-v1';
++const DEFAULT_MAX_BYTES = 25 * 1024 * 1024;
++const DEFAULT_TIMEOUT_MS = 20_000;
++const encoder = new TextEncoder();
++
++function readPositiveInteger(value, fallback) {
++	const parsed = Number.parseInt(value, 10);
++	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
++}
++
++function concatBytes(...parts) {
++	const size = parts.reduce((total, part) => total + part.byteLength, 0);
++	const result = new Uint8Array(size);
++	let offset = 0;
++	for (const part of parts) {
++		result.set(part, offset);
++		offset += part.byteLength;
++	}
++	return result;
++}
++
++function toHex(bytes) {
++	return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
++}
++
++export function createSigningPayload({ timestamp, nonce, from, to, rawBytes }) {
++	const prefix = encoder.encode(`${RELAY_PROTOCOL}\n${timestamp}\n${nonce}\n${from}\n${to}\n`);
++	return concatBytes(prefix, rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes));
++}
++
++export async function signRelayRequest({ secret, timestamp, nonce, from, to, rawBytes }) {
++	const key = await crypto.subtle.importKey(
++		'raw',
++		encoder.encode(secret),
++		{ name: 'HMAC', hash: 'SHA-256' },
++		false,
++		['sign']
++	);
++	const payload = createSigningPayload({ timestamp, nonce, from, to, rawBytes });
++	return `v1=${toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, payload)))}`;
++}
++
++async function readRawMessage(message, maxBytes) {
++	if (message.rawSize > maxBytes) throw new Error('Message exceeds relay size limit');
++	const reader = message.raw.getReader();
++	const chunks = [];
++	let length = 0;
++
++	while (true) {
++		const { done, value } = await reader.read();
++		if (done) break;
++		length += value.byteLength;
++		if (length > maxBytes) {
++			await reader.cancel('Message exceeds relay size limit');
++			throw new Error('Message exceeds relay size limit');
++		}
++		chunks.push(value);
++	}
++
++	const rawBytes = new Uint8Array(length);
++	let offset = 0;
++	for (const chunk of chunks) {
++		rawBytes.set(chunk, offset);
++		offset += chunk.byteLength;
++	}
++	return rawBytes;
++}
++
++function normalizeForwardRecipients(value) {
++	if (!Array.isArray(value) || value.length === 0) throw new Error('Missing forward recipients');
++	return value.map(item => {
++		if (typeof item === 'string') return { to: item };
++		if (item && typeof item.to === 'string') return item;
++		throw new Error('Invalid forward recipient');
++	});
++}
++
++export async function applyRelayAction(message, result) {
++	switch (result?.action) {
++		case 'accept':
++			return;
++		case 'reject':
++			message.setReject(String(result.reason || 'Message rejected'));
++			return;
++		case 'forward': {
++			const recipients = normalizeForwardRecipients(result.recipients);
++			const outcomes = await Promise.allSettled(
++				recipients.map(recipient =>
++					message.forward(recipient.to, recipient.headers ? new Headers(recipient.headers) : undefined)
++				)
++			);
++			for (const outcome of outcomes) {
++				if (outcome.status === 'rejected') console.error('Email forward failed:', outcome.reason);
++			}
++			return;
++		}
++		default:
++			throw new Error('Invalid relay action');
++	}
++}
++
++export async function relayEmail(message, env) {
++	if (!env.INTERNAL_EMAIL_INGEST_URL) throw new Error('INTERNAL_EMAIL_INGEST_URL is required');
++	if (!env.INTERNAL_EMAIL_SECRET) throw new Error('INTERNAL_EMAIL_SECRET is required');
++
++	const maxBytes = readPositiveInteger(env.INTERNAL_EMAIL_MAX_BYTES, DEFAULT_MAX_BYTES);
++	const timeoutMs = readPositiveInteger(env.INTERNAL_EMAIL_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
++	const rawBytes = await readRawMessage(message, maxBytes);
++	const timestamp = String(Math.floor(Date.now() / 1000));
++	const nonce = crypto.randomUUID();
++	const signature = await signRelayRequest({
++		secret: env.INTERNAL_EMAIL_SECRET,
++		timestamp,
++		nonce,
++		from: message.from,
++		to: message.to,
++		rawBytes
++	});
++	const controller = new AbortController();
++	const timeout = setTimeout(() => controller.abort('CloudMail relay timeout'), timeoutMs);
++
++	try {
++		const response = await fetch(env.INTERNAL_EMAIL_INGEST_URL, {
++			method: 'POST',
++			headers: {
++				'content-type': 'message/rfc822',
++				'x-cloudmail-timestamp': timestamp,
++				'x-cloudmail-nonce': nonce,
++				'x-cloudmail-from': encodeURIComponent(message.from),
++				'x-cloudmail-to': encodeURIComponent(message.to),
++				'x-cloudmail-signature': signature
++			},
++			body: rawBytes,
++			signal: controller.signal
++		});
++		const result = await response.json().catch(() => null);
++		if (!response.ok) {
++			throw new Error(`CloudMail relay returned ${response.status}: ${result?.message || 'unknown error'}`);
++		}
++		await applyRelayAction(message, result);
++	} finally {
++		clearTimeout(timeout);
++	}
++}
++
++export default {
++	email: relayEmail
++};
+diff --git a/mail-relay-worker/test/relay.spec.js b/mail-relay-worker/test/relay.spec.js
+new file mode 100644
+index 0000000..032df9b
+--- /dev/null
++++ b/mail-relay-worker/test/relay.spec.js
+@@ -0,0 +1,79 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { applyRelayAction, relayEmail, signRelayRequest } from '../src/index.js';
++
++test('signRelayRequest is deterministic and body-sensitive', async () => {
++	const base = {
++		secret: 'integration-test-secret',
++		timestamp: '1786752000',
++		nonce: '00000000-0000-4000-8000-000000000000',
++		from: 'sender@example.com',
++		to: 'inbox@example.com',
++		rawBytes: new TextEncoder().encode('Subject: signed\r\n\r\nbody')
++	};
++	const first = await signRelayRequest(base);
++	const second = await signRelayRequest(base);
++	const changed = await signRelayRequest({ ...base, rawBytes: new TextEncoder().encode('changed') });
++
++	assert.equal(first, 'v1=16a051247cfaeedb7fff4cdedbc29eb6b3f9219007e83c6deee98370a3cd8aa8');
++	assert.equal(first, second);
++	assert.notEqual(first, changed);
++});
++
++test('applyRelayAction supports accept, reject, and forward', async () => {
++	const calls = [];
++	const message = {
++		setReject: reason => calls.push(['reject', reason]),
++		forward: async (to, headers) => calls.push(['forward', to, headers?.get('x-test')])
++	};
++
++	await applyRelayAction(message, { action: 'accept' });
++	await applyRelayAction(message, { action: 'reject', reason: 'blocked' });
++	await applyRelayAction(message, {
++		action: 'forward',
++		recipients: [{ to: 'next@example.com', headers: { 'x-test': 'yes' } }]
++	});
++
++	assert.deepEqual(calls, [
++		['reject', 'blocked'],
++		['forward', 'next@example.com', 'yes']
++	]);
++});
++
++test('relayEmail sends raw MIME and applies the signed server action', async t => {
++	const originalFetch = globalThis.fetch;
++	const forwards = [];
++	const raw = new TextEncoder().encode('From: sender@example.com\r\n\r\nhello');
++	t.after(() => {
++		globalThis.fetch = originalFetch;
++	});
++	globalThis.fetch = async (url, init) => {
++		assert.equal(url, 'https://mail.example.com/api/internal/email/ingest');
++		assert.equal(init.method, 'POST');
++		assert.equal(init.headers['content-type'], 'message/rfc822');
++		assert.equal(decodeURIComponent(init.headers['x-cloudmail-from']), 'sender@example.com');
++		assert.equal(decodeURIComponent(init.headers['x-cloudmail-to']), 'inbox@example.com');
++		assert.match(init.headers['x-cloudmail-signature'], /^v1=[a-f0-9]{64}$/);
++		assert.deepEqual(new Uint8Array(init.body), raw);
++		return Response.json({
++			action: 'forward',
++			recipients: [{ to: 'archive@example.com' }]
++		});
++	};
++
++	await relayEmail(
++		{
++			from: 'sender@example.com',
++			to: 'inbox@example.com',
++			rawSize: raw.byteLength,
++			raw: new Blob([raw]).stream(),
++			forward: async to => forwards.push(to)
++		},
++		{
++			INTERNAL_EMAIL_INGEST_URL: 'https://mail.example.com/api/internal/email/ingest',
++			INTERNAL_EMAIL_SECRET: 'integration-test-secret'
++		}
++	);
++
++	assert.deepEqual(forwards, ['archive@example.com']);
++});
+diff --git a/mail-relay-worker/wrangler.toml b/mail-relay-worker/wrangler.toml
+new file mode 100644
+index 0000000..e93ec29
+--- /dev/null
++++ b/mail-relay-worker/wrangler.toml
+@@ -0,0 +1,16 @@
++name = "cloudmail-email-relay"
++main = "src/index.js"
++compatibility_date = "2025-06-04"
++keep_vars = true
++
++[observability]
++enabled = true
++
++[vars]
++# Full public URL of the self-hosted endpoint.
++# INTERNAL_EMAIL_INGEST_URL = "https://mail.example.com/api/internal/email/ingest"
++# INTERNAL_EMAIL_MAX_BYTES = "26214400"
++# INTERNAL_EMAIL_TIMEOUT_MS = "20000"
++#
++# Configure the shared secret with:
++# npx wrangler secret put INTERNAL_EMAIL_SECRET
+diff --git a/mail-vue/pnpm-workspace.yaml b/mail-vue/pnpm-workspace.yaml
+new file mode 100644
+index 0000000..5729ed8
+--- /dev/null
++++ b/mail-vue/pnpm-workspace.yaml
+@@ -0,0 +1,4 @@
++allowBuilds:
++  '@parcel/watcher': true
++  esbuild: true
++  vue-demi: true
+diff --git a/mail-worker/package.json b/mail-worker/package.json
+index 1bc80e2..66e1d48 100644
+--- a/mail-worker/package.json
++++ b/mail-worker/package.json
+@@ -2,20 +2,28 @@
+ 	"name": "mail-worker",
+ 	"version": "0.0.0",
+ 	"private": true,
++	"type": "module",
+ 	"scripts": {
+ 		"dev": "wrangler dev --config wrangler-dev.toml",
++		"build:node": "esbuild src/node-entry.js --bundle --platform=node --format=cjs --target=node22 --external:better-sqlite3 --sourcemap --outfile=dist-server/node-entry.cjs",
++		"dev:node": "pnpm build:node && node dist-server/node-entry.cjs",
+ 		"test": "wrangler deploy --config wrangler-test.toml",
++		"test:node": "vitest run --config vitest.node.config.js",
+ 		"deploy": "wrangler deploy",
+-		"start": "wrangler dev"
++		"start": "wrangler dev",
++		"start:node": "node dist-server/node-entry.cjs"
+ 	},
+ 	"devDependencies": {
+ 		"@cloudflare/vitest-pool-workers": "^0.7.5",
++		"esbuild": "^0.25.9",
+ 		"vitest": "~3.0.7",
+ 		"wrangler": "^4.90.0"
+ 	},
+ 	"dependencies": {
+ 		"@aws-sdk/client-s3": "^3.882.0",
+ 		"@cloudflare/vite-plugin": "1.6.0",
++		"@hono/node-server": "^1.19.1",
++		"better-sqlite3": "^12.2.0",
+ 		"dayjs": "^1.11.13",
+ 		"drizzle-orm": "^0.42.0",
+ 		"hono": "4.12.16",
+diff --git a/mail-worker/pnpm-lock.yaml b/mail-worker/pnpm-lock.yaml
+index 4b57aaf..3fc8dce 100644
+--- a/mail-worker/pnpm-lock.yaml
++++ b/mail-worker/pnpm-lock.yaml
+@@ -13,13 +13,19 @@ importers:
+         version: 3.882.0
+       '@cloudflare/vite-plugin':
+         specifier: 1.6.0
+-        version: 1.6.0(rollup@4.50.0)(vite@6.3.5(@types/node@24.3.0))(workerd@1.20250310.0)(wrangler@4.90.0)
++        version: 1.6.0(rollup@4.50.0)(vite@6.3.5(@types/node@24.3.0))(workerd@1.20260507.1)(wrangler@4.90.0)
++      '@hono/node-server':
++        specifier: ^1.19.1
++        version: 1.19.17(hono@4.12.16)
++      better-sqlite3:
++        specifier: ^12.2.0
++        version: 12.11.1
+       dayjs:
+         specifier: ^1.11.13
+         version: 1.11.18
+       drizzle-orm:
+         specifier: ^0.42.0
+-        version: 0.42.0
++        version: 0.42.0(better-sqlite3@12.11.1)
+       hono:
+         specifier: 4.12.16
+         version: 4.12.16
+@@ -45,6 +51,9 @@ importers:
+       '@cloudflare/vitest-pool-workers':
+         specifier: ^0.7.5
+         version: 0.7.8(@vitest/runner@3.0.9)(@vitest/snapshot@3.0.9)(vitest@3.0.9(@types/node@24.3.0))
++      esbuild:
++        specifier: ^0.25.9
++        version: 0.25.9
+       vitest:
+         specifier: ~3.0.7
+         version: 3.0.9(@types/node@24.3.0)
+@@ -815,6 +824,12 @@ packages:
+     resolution: {integrity: sha512-vBZP4NlzfOlerQTnba4aqZoMhE/a9HY7HRqoOPaETQcSQuWEIyZMHGfVu6w9wGtGK5fED5qRs2DteVCjOH60sA==}
+     engines: {node: '>=14'}
+ 
++  '@hono/node-server@1.19.17':
++    resolution: {integrity: sha512-dSneS5qhiauZWGDCeK4o695Xd9nUNjviSZCMQrj10eetr8Uln1ucn6bbphOM6UynAMMtNIzZNSpL9vnASJwrPQ==}
++    engines: {node: '>=18.14.1'}
++    peerDependencies:
++      hono: ^4
++
+   '@img/colour@1.1.0':
+     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
+     engines: {node: '>=18'}
+@@ -1647,9 +1662,22 @@ packages:
+   asynckit@0.4.0:
+     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
+ 
++  base64-js@1.5.1:
++    resolution: {integrity: sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA==}
++
++  better-sqlite3@12.11.1:
++    resolution: {integrity: sha512-dq9AtApgg5PGFtBzPFSBl3HZQjHok5gaQCM6zh2Yk0aSmDCs1CbnVI8/HgASQkNKsWFpseIO9beg5xxpYhbIfA==}
++    engines: {node: 20.x || 22.x || 23.x || 24.x || 25.x || 26.x}
++
++  bindings@1.5.0:
++    resolution: {integrity: sha512-p2q/t/mhvuOj/UeLlV6566GD/guowlr0hHxClI0W9m7MWYkL1F0hLo+0Aexs9HSPCtR1SXQ0TD3MMKrXZajbiQ==}
++
+   birpc@0.2.14:
+     resolution: {integrity: sha512-37FHE8rqsYM5JEKCnXFyHpBCzvgHEExwVVTq+nUmloInU7l8ezD1TpOhKpS8oe1DTYFqEK27rFZVKG43oTqXRA==}
+ 
++  bl@4.1.0:
++    resolution: {integrity: sha512-1W07cM9gS6DcLperZfFSj+bWLtaPGSOHWhPiGzXmvVJbRLdG82sH/Kn8EtW1VqWVA54AKf2h5k5BbnIbwF3h6w==}
++
+   blake3-wasm@2.1.5:
+     resolution: {integrity: sha512-F1+K8EbfOZE49dtoPtmxUQrpXaBIl3ICvasLh+nJta0xkz+9kF/7uet9fLnwKqhDrmj6g+6K3Tw9yQPUg2ka5g==}
+ 
+@@ -1659,6 +1687,9 @@ packages:
+   bowser@2.12.1:
+     resolution: {integrity: sha512-z4rE2Gxh7tvshQ4hluIT7XcFrgLIQaw9X3A+kTTRdovCz5PMukm/0QC/BKSYPj3omF5Qfypn9O/c5kgpmvYUCw==}
+ 
++  buffer@5.7.1:
++    resolution: {integrity: sha512-EHcyIPBQ4BSGlvjB16k5KgAJ27CIsHY/2JBmCRReo48y9rQ3MaUzWX3KVlBa4U7MyX02HdVj0K7C3WaB3ju7FQ==}
++
+   cac@6.7.14:
+     resolution: {integrity: sha512-b6Ilus+c3RrdDk+JhLKUAQfzzgLEPy6wcXqS7f/xe1EETvsDP6GORG7SFuOs6cID5YkqchW/LXZbX5bc8j7ZcQ==}
+     engines: {node: '>=8'}
+@@ -1675,6 +1706,9 @@ packages:
+     resolution: {integrity: sha512-OAlb+T7V4Op9OwdkjmguYRqncdlx5JiofwOAUkmTF+jNdHwzTaTs4sRAGpzLF3oOz5xAyDGrPgeIDFQmDOTiJw==}
+     engines: {node: '>= 16'}
+ 
++  chownr@1.1.4:
++    resolution: {integrity: sha512-jJ0bqzaylmJtVnNgzTeSOs8DPavpbYgEr/b0YL8/2GO3xJEhInFmhKMUnEJQjZumK7KXGFhUy89PrsJWlakBVg==}
++
+   cjs-module-lexer@1.4.3:
+     resolution: {integrity: sha512-9z8TZaGM1pfswYeXrUpzPrkx8UnWYdhJclsiYMm6x/w5+nN+8Tf/LnAgfLGQCm59qAOxU8WwHEq2vNwF6i4j+Q==}
+ 
+@@ -1733,10 +1767,18 @@ packages:
+       supports-color:
+         optional: true
+ 
++  decompress-response@6.0.0:
++    resolution: {integrity: sha512-aW35yZM6Bb/4oJlZncMH2LCoZtJXTRxES17vE3hoRiowU2kWHaJKFkSBDnDR+cm9J+9QhXmREyIfv0pji9ejCQ==}
++    engines: {node: '>=10'}
++
+   deep-eql@5.0.2:
+     resolution: {integrity: sha512-h5k/5U50IJJFpzfL6nO9jaaumfjO/f2NjK/oYB2Djzm4p9L+3T9qWpZqZ2hAbLPuuYq9wrU08WQyBTL5GbPk5Q==}
+     engines: {node: '>=6'}
+ 
++  deep-extend@0.6.0:
++    resolution: {integrity: sha512-LOHxIOaPYdHlJRtCQfDIVZtfw/ufM8+rVj649RIHzcm/vGwQRXFt6OPqIFWsm2XEMrNIEtWR64sY1LEKD2vAOA==}
++    engines: {node: '>=4.0.0'}
++
+   deepmerge@4.3.1:
+     resolution: {integrity: sha512-3sUqbMEc77XqpdNO7FRyRog+eW3ph+GYCbj+rK+uYyRMuwsVy0rMiVtPn+QJlKFvWP/1PYpapqYn0Me2knFn+A==}
+     engines: {node: '>=0.10.0'}
+@@ -1868,6 +1910,9 @@ packages:
+     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
+     engines: {node: '>= 0.4'}
+ 
++  end-of-stream@1.4.5:
++    resolution: {integrity: sha512-ooEGc6HP26xXq/N+GCGOT0JKCLDGrq2bQUZrQ7gyrJiZANJ/8YDTxTpQBXGMn+WbIQXNVpyWymm7KYVICQnyOg==}
++
+   entities@4.5.0:
+     resolution: {integrity: sha512-V0hjH4dGPh9Ao5p0MoRY6BVqtwCjhz6vI5LT8AJ55H+4g9/4vbHx1I54fS0XuclLhDHArPQCiMjDxjaL8fPxhw==}
+     engines: {node: '>=0.12'}
+@@ -1933,6 +1978,10 @@ packages:
+     resolution: {integrity: sha512-eNTPlAD67BmP31LDINZ3U7HSF8l57TxOY2PmBJ1shpCvpnxBF93mWCE8YHBnXs8qiUZJc9WDcWIeC3a2HIAMfw==}
+     engines: {node: '>=6'}
+ 
++  expand-template@2.0.3:
++    resolution: {integrity: sha512-XYfuKMvj4O35f/pOXLObndIRvyQ+/+6AhODh+OKWj9S9498pHHn/IMszH+gt0fBCRWMNfk1ZSp5x3AifmnI2vg==}
++    engines: {node: '>=6'}
++
+   expect-type@1.2.2:
+     resolution: {integrity: sha512-JhFGDVJ7tmDJItKhYgJCGLOWjuK9vPxiXoUFLwLDc99NlmklilbiQJwoctZtt13+xMw91MCk/REan6MWHqDjyA==}
+     engines: {node: '>=12.0.0'}
+@@ -1959,10 +2008,16 @@ packages:
+       picomatch:
+         optional: true
+ 
++  file-uri-to-path@1.0.0:
++    resolution: {integrity: sha512-0Zt+s3L7Vf1biwWZ29aARiVYLx7iMGnEUl9x33fbB/j3jR81u/O2LbqK+Bm1CDSNDKVtJ/YjwY7TUd5SkeLQLw==}
++
+   form-data@4.0.4:
+     resolution: {integrity: sha512-KrGhL9Q4zjj0kiUt5OO4Mr/A/jlI2jDYs5eHBpYHPcBEVSiipAvn2Ko2HnPe20rmcuuvMHNdZFp+4IlGTMF0Ow==}
+     engines: {node: '>= 6'}
+ 
++  fs-constants@1.0.0:
++    resolution: {integrity: sha512-y6OAwoSIf7FyjMIv94u+b5rdheZEjzR63GTyZJm5qh4Bi+2YgwLCcI/fPFZkL5PSixOt6ZNKm+w+Hfp/Bciwow==}
++
+   fsevents@2.3.3:
+     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
+     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
+@@ -1986,6 +2041,9 @@ packages:
+   get-source@2.0.12:
+     resolution: {integrity: sha512-X5+4+iD+HoSeEED+uwrQ07BOQr0kEDFMVqqpBuI+RaZBpBpHCuXxo70bjar6f0b0u/DQJsJ7ssurpP0V60Az+w==}
+ 
++  github-from-package@0.0.0:
++    resolution: {integrity: sha512-SyHy3T1v2NUXn29OsWdxmK6RwHD+vkj3v8en8AOBZ1wBQ/hCAQ5bAQTD02kW4W9tUp/3Qh6J8r9EvntiyCmOOw==}
++
+   glob-to-regexp@0.4.1:
+     resolution: {integrity: sha512-lkX1HJXwyMcprw/5YUZc2s7DrpAiHB21/V+E1rHUrVNokkvB6bqMzT0VfV6/86ZNabt1k14YOIaT7nDvOX3Iiw==}
+ 
+@@ -2030,6 +2088,15 @@ packages:
+       typescript:
+         optional: true
+ 
++  ieee754@1.2.1:
++    resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
++
++  inherits@2.0.4:
++    resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
++
++  ini@1.3.8:
++    resolution: {integrity: sha512-JV/yugV2uzW5iMRSiZAyDtQd+nxtUnjeLt0acNdw98kKLrvuRVyB80tsREOE7yvGVgalhZ6RNXCmEHkUKBKxew==}
++
+   is-arrayish@0.3.2:
+     resolution: {integrity: sha512-eVRqCvVlZbuw3GrM63ovNSNAeA1K16kaR/LRY/92w0zxQ5/1YzwblUX652i4Xs9RwAGjW9d9y6X88t8OaAJfWQ==}
+ 
+@@ -2078,6 +2145,10 @@ packages:
+     engines: {node: '>=10.0.0'}
+     hasBin: true
+ 
++  mimic-response@3.1.0:
++    resolution: {integrity: sha512-z0yWI+4FDrrweS8Zmt4Ej5HdJmky15+L2e6Wgn3+iK5fWzb6T3fhNFq2+MeTRb064c6Wr4N/wv0DzQTjNzHNGQ==}
++    engines: {node: '>=10'}
++
+   miniflare@3.20250310.0:
+     resolution: {integrity: sha512-TQAxoo2ZiQYjiOJoK3bbcyjKD/u1E3akYOeSHc2Zcp1sLVydrgzSjmxtrn65/3BfDIrUgfYHyy9wspT6wzBy/A==}
+     engines: {node: '>=16.13'}
+@@ -2093,6 +2164,12 @@ packages:
+     engines: {node: '>=22.0.0'}
+     hasBin: true
+ 
++  minimist@1.2.8:
++    resolution: {integrity: sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==}
++
++  mkdirp-classic@0.5.3:
++    resolution: {integrity: sha512-gKLcREMhtuZRwRAfqP3RFW+TK4JqApVBtOIftVgjuABpAtpxhPGaDcfvbhNvD0B8iD1oUr/txX35NjcaY6Ns/A==}
++
+   ms@2.1.3:
+     resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
+ 
+@@ -2105,6 +2182,13 @@ packages:
+     engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
+     hasBin: true
+ 
++  napi-build-utils@2.0.0:
++    resolution: {integrity: sha512-GEbrYkbfF7MoNaoh2iGG84Mnf/WZfB0GdGEsM8wz7Expx/LlWf5U8t9nvJKXSp3qr5IsEbK04cBGhol/KwOsWA==}
++
++  node-abi@3.94.0:
++    resolution: {integrity: sha512-W5ZNO5KRPB5TkYmGVD9F6YqhsglXJzE6etpbmT+f6EQElhiX/UTG551cnsRGvLG3fyZEg9HwaDmNmj5nwJ4z9g==}
++    engines: {node: '>=10'}
++
+   node-fetch@2.7.0:
+     resolution: {integrity: sha512-c4FRfUm/dbcWZ7U+1Wq0AwCyFL+3nt2bEw05wfxSz+DWpWsitgmSgYmy2dQdWyKC1694ELPqMs/YzUSNozLt8A==}
+     engines: {node: 4.x || >=6.0.0}
+@@ -2120,6 +2204,9 @@ packages:
+   ohash@2.0.11:
+     resolution: {integrity: sha512-RdR9FQrFwNBNXAr4GixM8YaRZRJ5PUWbKYbE5eOsrwAjJW0q2REGcf79oYPsLyskQCZG1PLN+S/K1V00joZAoQ==}
+ 
++  once@1.4.0:
++    resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
++
+   parseley@0.12.1:
+     resolution: {integrity: sha512-e6qHKe3a9HWr0oMRVDTRhKce+bRO8VGQR3NyVwcjwrbhMmFCX9KszEV35+rn4AdilFAq9VPxP/Fe1wC9Qjd2lw==}
+ 
+@@ -2150,6 +2237,12 @@ packages:
+     resolution: {integrity: sha512-3Ybi1tAuwAP9s0r1UQ2J4n5Y0G05bJkpUIO0/bI9MhwmD70S5aTWbXGBwxHrelT+XM1k6dM0pk+SwNkpTRN7Pg==}
+     engines: {node: ^10 || ^12 || >=14}
+ 
++  prebuild-install@7.1.3:
++    resolution: {integrity: sha512-8Mf2cbV7x1cXPUILADGI3wuhfqWvtiLA1iclTDbFRZkgRQS0NqsPZphna9V+HyTEadheuPmjaJMsbzKQFOzLug==}
++    engines: {node: '>=10'}
++    deprecated: No longer maintained. Please contact the author of the relevant native addon; alternatives are available.
++    hasBin: true
++
+   prettier@3.6.2:
+     resolution: {integrity: sha512-I7AIg5boAr5R0FFtJ6rCfD+LFsWHp81dolrFD8S79U9tb8Az2nGrJncnMSnys+bpQJfRUzqs9hnA81OAA3hCuQ==}
+     engines: {node: '>=14'}
+@@ -2158,9 +2251,16 @@ packages:
+   printable-characters@1.0.42:
+     resolution: {integrity: sha512-dKp+C4iXWK4vVYZmYSd0KBH5F/h1HoZRsbJ82AVKRO3PEo8L4lBS/vLwhVtpwwuYcoIsVY+1JYKR268yn480uQ==}
+ 
++  pump@3.0.4:
++    resolution: {integrity: sha512-VS7sjc6KR7e1ukRFhQSY5LM2uBWAUPiOPa/A3mkKmiMwSmRFUITt0xuj+/lesgnCv+dPIEYlkzrcyXgquIHMcA==}
++
+   querystringify@2.2.0:
+     resolution: {integrity: sha512-FIqgj2EUvTa7R50u0rGsyTftzjYmv/a3hO345bZNrqabNqjtgiDMgmo4mkUjd+nzU5oF3dClKqFIPUKybUyqoQ==}
+ 
++  rc@1.2.8:
++    resolution: {integrity: sha512-y3bGgqKj3QBdxLbLkomlohkvsA8gdAiUQlSBJnBhfn+BPxg4bc62d8TcBW15wavDfgexCgccckhcZvywyQYPOw==}
++    hasBin: true
++
+   react-dom@19.1.1:
+     resolution: {integrity: sha512-Dlq/5LAZgF0Gaz6yiqZCf6VCcZs1ghAJyrsu84Q/GT0gV+mCxbfmKNoGRKBYMJ8IEdGPqu49YWXD02GCknEDkw==}
+     peerDependencies:
+@@ -2173,6 +2273,10 @@ packages:
+     resolution: {integrity: sha512-w8nqGImo45dmMIfljjMwOGtbmC/mk4CMYhWIicdSflH91J9TyCyczcPFXJzrZ/ZXcgGRFeP6BU0BEJTw6tZdfQ==}
+     engines: {node: '>=0.10.0'}
+ 
++  readable-stream@3.6.2:
++    resolution: {integrity: sha512-9u/sniCrY3D5WdsERHzHE4G2YCXqoG5FTHUiCC4SIbr6XcLZBY05ya9EKjYek9O5xOAwjGq+1JdGBAS7Q9ScoA==}
++    engines: {node: '>= 6'}
++
+   requires-port@1.0.0:
+     resolution: {integrity: sha512-KigOCHcocU3XODJxsu8i/j8T9tzT4adHiecwORRQ0ZZFcp7ahwXuRU1m+yuO90C5ZUyGeGfocHDI14M3L3yDAQ==}
+ 
+@@ -2200,6 +2304,9 @@ packages:
+     engines: {node: '>=18.0.0', npm: '>=8.0.0'}
+     hasBin: true
+ 
++  safe-buffer@5.2.1:
++    resolution: {integrity: sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ==}
++
+   scheduler@0.26.0:
+     resolution: {integrity: sha512-NlHwttCI/l5gCPR3D1nNXtWABUmBwvZpEQiD4IXSbIDq8BzLIK/7Ir5gTFSGZDUu37K5cMNp0hFtzO38sC7gWA==}
+ 
+@@ -2227,6 +2334,12 @@ packages:
+   siginfo@2.0.0:
+     resolution: {integrity: sha512-ybx0WO1/8bSBLEWXZvEd7gMW3Sn3JFlW3TvX1nREbDLRNQNaeNN8WK0meBwPdAaOI7TtRRRJn/Es1zhrrCHu7g==}
+ 
++  simple-concat@1.0.1:
++    resolution: {integrity: sha512-cSFtAPtRhljv69IK0hTVZQ+OfE9nePi/rtJmw5UjHeVyVroEqJXP1sFztKUy1qU+xvz3u/sfYJLa947b7nAN2Q==}
++
++  simple-get@4.0.1:
++    resolution: {integrity: sha512-brv7p5WgH0jmQJr1ZDDfKDOSeWWg+OVypG99A/5vYGPqJ6pxiaHLy8nxtFjBA7oMa01ebA9gfh1uMCFqOuXxvA==}
++
+   simple-swizzle@0.2.2:
+     resolution: {integrity: sha512-JA//kQgZtbuY83m+xT+tXJkmJncGMTFT+C+g2h2R9uxkYIrE2yy9sgmcLhCnw57/WSD+Eh3J97FPEDFnbXnDUg==}
+ 
+@@ -2255,6 +2368,13 @@ packages:
+     resolution: {integrity: sha512-KXDYZ9dszj6bzvnEMRYvxgeTHU74QBFL54XKtP3nyMuJ81CFYtABZ3bAzL2EdFUaEwJOBOgENyFj3R7oTzDyyw==}
+     engines: {node: '>=4', npm: '>=6'}
+ 
++  string_decoder@1.3.0:
++    resolution: {integrity: sha512-hkRX8U1WjJFd8LsDJ2yQ/wWWxaopEsABU1XfkM8A+j0+85JAGppt16cr1Whg6KIbb4okU6Mql6BOj+uup/wKeA==}
++
++  strip-json-comments@2.0.1:
++    resolution: {integrity: sha512-4gB8na07fecVVkOI6Rs4e7T6NOTki5EmL7TUduTs6bu3EdnSycntVJ4re8kgZA+wx9IueI2Y11bfbgwtzuE0KQ==}
++    engines: {node: '>=0.10.0'}
++
+   strnum@2.1.1:
+     resolution: {integrity: sha512-7ZvoFTiCnGxBtDqJ//Cu6fWtZtc7Y3x+QOirG15wztbdngGSkht27o2pyGWrVy0b4WAy3jbKmnoK6g5VlVNUUw==}
+ 
+@@ -2265,6 +2385,13 @@ packages:
+   svix@1.76.1:
+     resolution: {integrity: sha512-CRuDWBTgYfDnBLRaZdKp9VuoPcNUq9An14c/k+4YJ15Qc5Grvf66vp0jvTltd4t7OIRj+8lM1DAgvSgvf7hdLw==}
+ 
++  tar-fs@2.1.5:
++    resolution: {integrity: sha512-OboTd8mmMhZDNPV+UjQcK9yKAatXu2aJ+r1w4im1Otd4M4fl2hwvdoXUxIYHFTHWK/3y3FarBP70v3vwmGlOxw==}
++
++  tar-stream@2.2.0:
++    resolution: {integrity: sha512-ujeqbceABgwMZxEJnk2HDY2DlnUZ+9oEcb1KzTVfYHio0UE6dG71n60d8D2I4qNvleWrrXpmjpt7vZeF1LnMZQ==}
++    engines: {node: '>=6'}
++
+   tinybench@2.9.0:
+     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
+ 
+@@ -2293,6 +2420,9 @@ packages:
+   tslib@2.8.1:
+     resolution: {integrity: sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==}
+ 
++  tunnel-agent@0.6.0:
++    resolution: {integrity: sha512-McnNiV1l8RYeY8tBgEpuodCC1mLUdbSN+CYBL7kJsJNInOP8UjDDEwdk6Mw60vdLLrr5NHKZhMAOSrR2NZuQ+w==}
++
+   ua-is-frozen@0.1.2:
+     resolution: {integrity: sha512-RwKDW2p3iyWn4UbaxpP2+VxwqXh0jpvdxsYpZ5j/MLLiQOfbsV5shpgQiw93+KMYQPcteeMQ289MaAFzs3G9pw==}
+ 
+@@ -2332,8 +2462,12 @@ packages:
+   url-parse@1.5.10:
+     resolution: {integrity: sha512-WypcfiRhfeUP9vvF0j6rw0J3hrWrw6iZv3+22h6iRMJ/8z1Tj6XfLP4DsUix5MhMPnXpiHDoKyoZ/bdCkwBCiQ==}
+ 
++  util-deprecate@1.0.2:
++    resolution: {integrity: sha512-EPD5q1uXyFxJpCrLnCc1nHnq3gOa6DZBocAIiI2TaSCA7VCJ1UJDMagCzIkXNsUYfD1daK//LTEQ8xiIbrHtcw==}
++
+   uuid@10.0.0:
+     resolution: {integrity: sha512-8XkAphELsDnEGrDxUOHB3RGvXz6TeuYSGEZBOjtTtPm2lwhGBjLgOzLHB63IUWfBpNucQjND6d3AOudO+H3RWQ==}
++    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+     hasBin: true
+ 
+   uuid@11.1.0:
+@@ -2342,6 +2476,7 @@ packages:
+ 
+   uuid@9.0.1:
+     resolution: {integrity: sha512-b+1eJOlsR9K8HJpow9Ok3fiWOWSIcIzXodvv0rQjVoOVNpWMpxf1wZNpt4y9h10odCNrqnYp1OBzRktckBe3sA==}
++    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+     hasBin: true
+ 
+   vite-node@3.0.9:
+@@ -2463,6 +2598,9 @@ packages:
+       '@cloudflare/workers-types':
+         optional: true
+ 
++  wrappy@1.0.2:
++    resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
++
+   ws@8.18.0:
+     resolution: {integrity: sha512-8VbfWfHLbbwu3+N6OKsOMpBdT4kXPDDB9cJk2bJ6mh9ucxdlnNvH1e+roYkKmN9Nxw2yjz7VzeO9oOz2zJ04Pw==}
+     engines: {node: '>=10.0.0'}
+@@ -2981,15 +3119,15 @@ snapshots:
+     optionalDependencies:
+       workerd: 1.20260507.1
+ 
+-  '@cloudflare/unenv-preset@2.3.2(unenv@2.0.0-rc.17)(workerd@1.20250310.0)':
++  '@cloudflare/unenv-preset@2.3.2(unenv@2.0.0-rc.17)(workerd@1.20260507.1)':
+     dependencies:
+       unenv: 2.0.0-rc.17
+     optionalDependencies:
+-      workerd: 1.20250310.0
++      workerd: 1.20260507.1
+ 
+-  '@cloudflare/vite-plugin@1.6.0(rollup@4.50.0)(vite@6.3.5(@types/node@24.3.0))(workerd@1.20250310.0)(wrangler@4.90.0)':
++  '@cloudflare/vite-plugin@1.6.0(rollup@4.50.0)(vite@6.3.5(@types/node@24.3.0))(workerd@1.20260507.1)(wrangler@4.90.0)':
+     dependencies:
+-      '@cloudflare/unenv-preset': 2.3.2(unenv@2.0.0-rc.17)(workerd@1.20250310.0)
++      '@cloudflare/unenv-preset': 2.3.2(unenv@2.0.0-rc.17)(workerd@1.20260507.1)
+       '@mjackson/node-fetch-server': 0.6.1
+       '@rollup/plugin-replace': 6.0.2(rollup@4.50.0)
+       get-port: 7.1.0
+@@ -3317,6 +3455,10 @@ snapshots:
+ 
+   '@fastify/busboy@2.1.1': {}
+ 
++  '@hono/node-server@1.19.17(hono@4.12.16)':
++    dependencies:
++      hono: 4.12.16
++
+   '@img/colour@1.1.0': {}
+ 
+   '@img/sharp-darwin-arm64@0.33.5':
+@@ -4172,14 +4314,36 @@ snapshots:
+ 
+   asynckit@0.4.0: {}
+ 
++  base64-js@1.5.1: {}
++
++  better-sqlite3@12.11.1:
++    dependencies:
++      bindings: 1.5.0
++      prebuild-install: 7.1.3
++
++  bindings@1.5.0:
++    dependencies:
++      file-uri-to-path: 1.0.0
++
+   birpc@0.2.14: {}
+ 
++  bl@4.1.0:
++    dependencies:
++      buffer: 5.7.1
++      inherits: 2.0.4
++      readable-stream: 3.6.2
++
+   blake3-wasm@2.1.5: {}
+ 
+   boolbase@1.0.0: {}
+ 
+   bowser@2.12.1: {}
+ 
++  buffer@5.7.1:
++    dependencies:
++      base64-js: 1.5.1
++      ieee754: 1.2.1
++
+   cac@6.7.14: {}
+ 
+   call-bind-apply-helpers@1.0.2:
+@@ -4197,6 +4361,8 @@ snapshots:
+ 
+   check-error@2.1.1: {}
+ 
++  chownr@1.1.4: {}
++
+   cjs-module-lexer@1.4.3: {}
+ 
+   color-convert@2.0.1:
+@@ -4245,8 +4411,14 @@ snapshots:
+     dependencies:
+       ms: 2.1.3
+ 
++  decompress-response@6.0.0:
++    dependencies:
++      mimic-response: 3.1.0
++
+   deep-eql@5.0.2: {}
+ 
++  deep-extend@0.6.0: {}
++
+   deepmerge@4.3.1:
+     optional: true
+ 
+@@ -4280,7 +4452,9 @@ snapshots:
+       domelementtype: 2.3.0
+       domhandler: 5.0.3
+ 
+-  drizzle-orm@0.42.0: {}
++  drizzle-orm@0.42.0(better-sqlite3@12.11.1):
++    optionalDependencies:
++      better-sqlite3: 12.11.1
+ 
+   dunder-proto@1.0.1:
+     dependencies:
+@@ -4288,6 +4462,10 @@ snapshots:
+       es-errors: 1.3.0
+       gopd: 1.2.0
+ 
++  end-of-stream@1.4.5:
++    dependencies:
++      once: 1.4.0
++
+   entities@4.5.0: {}
+ 
+   entities@6.0.1: {}
+@@ -4408,6 +4586,8 @@ snapshots:
+ 
+   exit-hook@2.2.1: {}
+ 
++  expand-template@2.0.3: {}
++
+   expect-type@1.2.2: {}
+ 
+   exsolve@1.0.7: {}
+@@ -4425,6 +4605,8 @@ snapshots:
+     optionalDependencies:
+       picomatch: 4.0.3
+ 
++  file-uri-to-path@1.0.0: {}
++
+   form-data@4.0.4:
+     dependencies:
+       asynckit: 0.4.0
+@@ -4433,6 +4615,8 @@ snapshots:
+       hasown: 2.0.2
+       mime-types: 2.1.35
+ 
++  fs-constants@1.0.0: {}
++
+   fsevents@2.3.3:
+     optional: true
+ 
+@@ -4463,6 +4647,8 @@ snapshots:
+       data-uri-to-buffer: 2.0.2
+       source-map: 0.6.1
+ 
++  github-from-package@0.0.0: {}
++
+   glob-to-regexp@0.4.1: {}
+ 
+   gopd@1.2.0: {}
+@@ -4509,6 +4695,12 @@ snapshots:
+     dependencies:
+       '@babel/runtime': 7.28.3
+ 
++  ieee754@1.2.1: {}
++
++  inherits@2.0.4: {}
++
++  ini@1.3.8: {}
++
+   is-arrayish@0.3.2: {}
+ 
+   is-standalone-pwa@0.1.1: {}
+@@ -4546,6 +4738,8 @@ snapshots:
+ 
+   mime@3.0.0: {}
+ 
++  mimic-response@3.1.0: {}
++
+   miniflare@3.20250310.0:
+     dependencies:
+       '@cspotcode/source-map-support': 0.8.1
+@@ -4593,12 +4787,22 @@ snapshots:
+       - bufferutil
+       - utf-8-validate
+ 
++  minimist@1.2.8: {}
++
++  mkdirp-classic@0.5.3: {}
++
+   ms@2.1.3: {}
+ 
+   mustache@4.2.0: {}
+ 
+   nanoid@3.3.11: {}
+ 
++  napi-build-utils@2.0.0: {}
++
++  node-abi@3.94.0:
++    dependencies:
++      semver: 7.8.0
++
+   node-fetch@2.7.0:
+     dependencies:
+       whatwg-url: 5.0.0
+@@ -4609,6 +4813,10 @@ snapshots:
+ 
+   ohash@2.0.11: {}
+ 
++  once@1.4.0:
++    dependencies:
++      wrappy: 1.0.2
++
+   parseley@0.12.1:
+     dependencies:
+       leac: 0.6.0
+@@ -4636,13 +4844,40 @@ snapshots:
+       picocolors: 1.1.1
+       source-map-js: 1.2.1
+ 
++  prebuild-install@7.1.3:
++    dependencies:
++      detect-libc: 2.1.2
++      expand-template: 2.0.3
++      github-from-package: 0.0.0
++      minimist: 1.2.8
++      mkdirp-classic: 0.5.3
++      napi-build-utils: 2.0.0
++      node-abi: 3.94.0
++      pump: 3.0.4
++      rc: 1.2.8
++      simple-get: 4.0.1
++      tar-fs: 2.1.5
++      tunnel-agent: 0.6.0
++
+   prettier@3.6.2:
+     optional: true
+ 
+   printable-characters@1.0.42: {}
+ 
++  pump@3.0.4:
++    dependencies:
++      end-of-stream: 1.4.5
++      once: 1.4.0
++
+   querystringify@2.2.0: {}
+ 
++  rc@1.2.8:
++    dependencies:
++      deep-extend: 0.6.0
++      ini: 1.3.8
++      minimist: 1.2.8
++      strip-json-comments: 2.0.1
++
+   react-dom@19.1.1(react@19.1.1):
+     dependencies:
+       react: 19.1.1
+@@ -4657,6 +4892,12 @@ snapshots:
+   react@19.1.1:
+     optional: true
+ 
++  readable-stream@3.6.2:
++    dependencies:
++      inherits: 2.0.4
++      string_decoder: 1.3.0
++      util-deprecate: 1.0.2
++
+   requires-port@1.0.0: {}
+ 
+   resend@6.4.1(@react-email/render@1.1.2(react-dom@19.1.1(react@19.1.1))(react@19.1.1)):
+@@ -4706,6 +4947,8 @@ snapshots:
+       '@rollup/rollup-win32-x64-msvc': 4.50.0
+       fsevents: 2.3.3
+ 
++  safe-buffer@5.2.1: {}
++
+   scheduler@0.26.0:
+     optional: true
+ 
+@@ -4777,6 +5020,14 @@ snapshots:
+ 
+   siginfo@2.0.0: {}
+ 
++  simple-concat@1.0.1: {}
++
++  simple-get@4.0.1:
++    dependencies:
++      decompress-response: 6.0.0
++      once: 1.4.0
++      simple-concat: 1.0.1
++
+   simple-swizzle@0.2.2:
+     dependencies:
+       is-arrayish: 0.3.2
+@@ -4798,6 +5049,12 @@ snapshots:
+ 
+   stoppable@1.1.0: {}
+ 
++  string_decoder@1.3.0:
++    dependencies:
++      safe-buffer: 5.2.1
++
++  strip-json-comments@2.0.1: {}
++
+   strnum@2.1.1: {}
+ 
+   supports-color@10.2.0: {}
+@@ -4811,6 +5068,21 @@ snapshots:
+       url-parse: 1.5.10
+       uuid: 10.0.0
+ 
++  tar-fs@2.1.5:
++    dependencies:
++      chownr: 1.1.4
++      mkdirp-classic: 0.5.3
++      pump: 3.0.4
++      tar-stream: 2.2.0
++
++  tar-stream@2.2.0:
++    dependencies:
++      bl: 4.1.0
++      end-of-stream: 1.4.5
++      fs-constants: 1.0.0
++      inherits: 2.0.4
++      readable-stream: 3.6.2
++
+   tinybench@2.9.0: {}
+ 
+   tinyexec@0.3.2: {}
+@@ -4830,6 +5102,10 @@ snapshots:
+ 
+   tslib@2.8.1: {}
+ 
++  tunnel-agent@0.6.0:
++    dependencies:
++      safe-buffer: 5.2.1
++
+   ua-is-frozen@0.1.2: {}
+ 
+   ua-parser-js@2.0.4:
+@@ -4881,6 +5157,8 @@ snapshots:
+       querystringify: 2.2.0
+       requires-port: 1.0.0
+ 
++  util-deprecate@1.0.2: {}
++
+   uuid@10.0.0: {}
+ 
+   uuid@11.1.0: {}
+@@ -5029,6 +5307,8 @@ snapshots:
+       - bufferutil
+       - utf-8-validate
+ 
++  wrappy@1.0.2: {}
++
+   ws@8.18.0: {}
+ 
+   youch-core@0.3.3:
+diff --git a/mail-worker/pnpm-workspace.yaml b/mail-worker/pnpm-workspace.yaml
+new file mode 100644
+index 0000000..63f85ed
+--- /dev/null
++++ b/mail-worker/pnpm-workspace.yaml
+@@ -0,0 +1,5 @@
++allowBuilds:
++  better-sqlite3: true
++  esbuild: true
++  sharp: true
++  workerd: true
+diff --git a/mail-worker/src/api/internal-email-api.js b/mail-worker/src/api/internal-email-api.js
+new file mode 100644
+index 0000000..7ba8c8a
+--- /dev/null
++++ b/mail-worker/src/api/internal-email-api.js
+@@ -0,0 +1,207 @@
++import app from '../hono/hono';
++import { email } from '../email/email';
++import { createHttpEmailMessage } from '../email/http-message-adapter';
++
++export const INTERNAL_EMAIL_PATH = '/internal/email/ingest';
++export const RELAY_PROTOCOL = 'cloudmail-email-relay-v1';
++
++const DEFAULT_MAX_BYTES = 25 * 1024 * 1024;
++const DEFAULT_MAX_SKEW_SECONDS = 300;
++const replayCache = new Map();
++const encoder = new TextEncoder();
++
++function json(body, status = 200) {
++	return Response.json(body, {
++		status,
++		headers: {
++			'cache-control': 'no-store',
++			'x-content-type-options': 'nosniff'
++		}
++	});
++}
++
++function readPositiveInteger(value, fallback) {
++	const parsed = Number.parseInt(value, 10);
++	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
++}
++
++function decodeAddress(value, name) {
++	if (!value) throw new RelayRequestError(`Missing ${name}`, 400);
++	let decoded;
++	try {
++		decoded = decodeURIComponent(value);
++	} catch {
++		throw new RelayRequestError(`Invalid ${name}`, 400);
++	}
++	if (!decoded || /[\r\n]/.test(decoded)) throw new RelayRequestError(`Invalid ${name}`, 400);
++	return decoded;
++}
++
++function parseSignature(value) {
++	const match = /^v1=([a-f0-9]{64})$/i.exec(value || '');
++	if (!match) throw new RelayRequestError('Invalid relay signature format', 401);
++	return hexToBytes(match[1]);
++}
++
++function hexToBytes(value) {
++	const bytes = new Uint8Array(value.length / 2);
++	for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(value.slice(i * 2, i * 2 + 2), 16);
++	return bytes;
++}
++
++function bytesToHex(value) {
++	return Array.from(value, byte => byte.toString(16).padStart(2, '0')).join('');
++}
++
++function concatBytes(...parts) {
++	const size = parts.reduce((total, part) => total + part.byteLength, 0);
++	const result = new Uint8Array(size);
++	let offset = 0;
++	for (const part of parts) {
++		result.set(part, offset);
++		offset += part.byteLength;
++	}
++	return result;
++}
++
++export function createSigningPayload({ timestamp, nonce, from, to, rawBytes }) {
++	const prefix = encoder.encode(`${RELAY_PROTOCOL}\n${timestamp}\n${nonce}\n${from}\n${to}\n`);
++	return concatBytes(prefix, rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes));
++}
++
++export async function signRelayRequest({ secret, timestamp, nonce, from, to, rawBytes }) {
++	const key = await crypto.subtle.importKey(
++		'raw',
++		encoder.encode(secret),
++		{ name: 'HMAC', hash: 'SHA-256' },
++		false,
++		['sign']
++	);
++	const payload = createSigningPayload({ timestamp, nonce, from, to, rawBytes });
++	const signature = await crypto.subtle.sign('HMAC', key, payload);
++	return `v1=${bytesToHex(new Uint8Array(signature))}`;
++}
++
++async function verifySignature({ secret, signature, payload }) {
++	const key = await crypto.subtle.importKey(
++		'raw',
++		encoder.encode(secret),
++		{ name: 'HMAC', hash: 'SHA-256' },
++		false,
++		['verify']
++	);
++	return crypto.subtle.verify('HMAC', key, signature, payload);
++}
++
++async function readBodyWithLimit(body, maxBytes) {
++	if (!body) return new Uint8Array();
++	const reader = body.getReader();
++	const chunks = [];
++	let length = 0;
++
++	while (true) {
++		const { done, value } = await reader.read();
++		if (done) break;
++		length += value.byteLength;
++		if (length > maxBytes) {
++			await reader.cancel('Message exceeds relay size limit');
++			throw new RelayRequestError('Message exceeds relay size limit', 413);
++		}
++		chunks.push(value);
++	}
++
++	const result = new Uint8Array(length);
++	let offset = 0;
++	for (const chunk of chunks) {
++		result.set(chunk, offset);
++		offset += chunk.byteLength;
++	}
++	return result;
++}
++
++function claimNonce(nonce, nowSeconds, maxSkewSeconds) {
++	for (const [cachedNonce, expiresAt] of replayCache) {
++		if (expiresAt < nowSeconds) replayCache.delete(cachedNonce);
++	}
++	if (replayCache.has(nonce)) throw new RelayRequestError('Relay request already processed', 409);
++	replayCache.set(nonce, nowSeconds + maxSkewSeconds);
++}
++
++class RelayRequestError extends Error {
++	constructor(message, status) {
++		super(message);
++		this.status = status;
++	}
++}
++
++export async function processInternalEmailRequest(
++	request,
++	env,
++	executionCtx,
++	emailHandler = email,
++	now = Date.now()
++) {
++	try {
++		const secret = env.INTERNAL_EMAIL_SECRET;
++		if (!secret) return json({ action: 'error', message: 'Relay secret is not configured' }, 503);
++
++		const maxBytes = readPositiveInteger(env.INTERNAL_EMAIL_MAX_BYTES, DEFAULT_MAX_BYTES);
++		const maxSkewSeconds = readPositiveInteger(
++			env.INTERNAL_EMAIL_MAX_SKEW_SECONDS,
++			DEFAULT_MAX_SKEW_SECONDS
++		);
++		const contentLength = Number.parseInt(request.headers.get('content-length') || '0', 10);
++		if (Number.isFinite(contentLength) && contentLength > maxBytes) {
++			throw new RelayRequestError('Message exceeds relay size limit', 413);
++		}
++
++		const timestampText = request.headers.get('x-cloudmail-timestamp') || '';
++		const timestamp = Number(timestampText);
++		const nowSeconds = Math.floor(now / 1000);
++		if (!Number.isSafeInteger(timestamp)) throw new RelayRequestError('Invalid relay timestamp', 401);
++		if (Math.abs(nowSeconds - timestamp) > maxSkewSeconds) {
++			throw new RelayRequestError('Relay request timestamp is outside the allowed window', 401);
++		}
++
++		const nonce = request.headers.get('x-cloudmail-nonce') || '';
++		if (!/^[A-Za-z0-9_-]{16,128}$/.test(nonce)) {
++			throw new RelayRequestError('Invalid relay nonce', 401);
++		}
++
++		const from = decodeAddress(request.headers.get('x-cloudmail-from'), 'relay sender');
++		const to = decodeAddress(request.headers.get('x-cloudmail-to'), 'relay recipient');
++		const signature = parseSignature(request.headers.get('x-cloudmail-signature'));
++		const rawBytes = await readBodyWithLimit(request.body, maxBytes);
++		const payload = createSigningPayload({ timestamp: timestampText, nonce, from, to, rawBytes });
++
++		if (!(await verifySignature({ secret, signature, payload }))) {
++			throw new RelayRequestError('Relay signature verification failed', 401);
++		}
++
++		claimNonce(nonce, nowSeconds, maxSkewSeconds);
++		const message = createHttpEmailMessage({ rawBytes, from, to });
++		await emailHandler(message, env, executionCtx);
++		return json(message.getRelayAction());
++	} catch (error) {
++		if (error instanceof RelayRequestError) {
++			return json({ action: 'error', message: error.message }, error.status);
++		}
++		console.error('Internal email relay failed:', error);
++		return json({ action: 'error', message: 'Internal email processing failed' }, 500);
++	}
++}
++
++app.post(INTERNAL_EMAIL_PATH, (c) =>
++	processInternalEmailRequest(c.req.raw, c.env, getExecutionContext(c))
++);
++
++function getExecutionContext(c) {
++	try {
++		return c.executionCtx;
++	} catch {
++		return {
++			waitUntil() {},
++			passThroughOnException() {}
++		};
++	}
++}
+diff --git a/mail-worker/src/email/http-message-adapter.js b/mail-worker/src/email/http-message-adapter.js
+new file mode 100644
+index 0000000..777e06d
+--- /dev/null
++++ b/mail-worker/src/email/http-message-adapter.js
+@@ -0,0 +1,70 @@
++const HEADER_SEPARATOR = /\r?\n\r?\n/;
++const FOLDED_HEADER = /\r?\n[ \t]+/g;
++const MAX_HEADER_BYTES = 256 * 1024;
++
++function findHeaderEnd(bytes) {
++	const limit = Math.min(bytes.byteLength, MAX_HEADER_BYTES);
++	for (let index = 0; index < limit; index++) {
++		if (
++			bytes[index] === 13 &&
++			bytes[index + 1] === 10 &&
++			bytes[index + 2] === 13 &&
++			bytes[index + 3] === 10
++		) return index;
++		if (bytes[index] === 10 && bytes[index + 1] === 10) return index;
++	}
++	return limit;
++}
++
++function parseMimeHeaders(rawBytes) {
++	const rawText = new TextDecoder('utf-8', { fatal: false }).decode(
++		rawBytes.subarray(0, findHeaderEnd(rawBytes))
++	);
++	const headerBlock = rawText.split(HEADER_SEPARATOR, 1)[0].replace(FOLDED_HEADER, ' ');
++	const headers = new Headers();
++
++	for (const line of headerBlock.split(/\r?\n/)) {
++		const separatorIndex = line.indexOf(':');
++		if (separatorIndex <= 0) continue;
++		headers.append(line.slice(0, separatorIndex).trim(), line.slice(separatorIndex + 1).trim());
++	}
++
++	return headers;
++}
++
++function serializeHeaders(headers) {
++	if (!headers) return undefined;
++	const result = {};
++	for (const [key, value] of new Headers(headers).entries()) result[key] = value;
++	return result;
++}
++
++export function createHttpEmailMessage({ rawBytes, from, to }) {
++	const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
++	let rejection = null;
++	const forwards = [];
++
++	return {
++		from,
++		to,
++		headers: parseMimeHeaders(bytes),
++		rawSize: bytes.byteLength,
++		raw: new Blob([bytes], { type: 'message/rfc822' }).stream(),
++
++		setReject(reason = 'Message rejected') {
++			rejection = String(reason);
++		},
++
++		async forward(recipient, headers) {
++			const address = String(recipient || '').trim();
++			if (!address) throw new TypeError('Forward recipient is required');
++			forwards.push({ to: address, headers: serializeHeaders(headers) });
++		},
++
++		getRelayAction() {
++			if (rejection) return { action: 'reject', reason: rejection };
++			if (forwards.length) return { action: 'forward', recipients: forwards };
++			return { action: 'accept' };
++		}
++	};
++}
+diff --git a/mail-worker/src/hono/webs.js b/mail-worker/src/hono/webs.js
+index 5a74714..dc963d2 100644
+--- a/mail-worker/src/hono/webs.js
++++ b/mail-worker/src/hono/webs.js
+@@ -20,4 +20,5 @@ import '../api/reg-key-api'
+ import '../api/public-api'
+ import '../api/telegram-api'
+ import '../api/oauth-api'
++import '../api/internal-email-api'
+ export default app;
+diff --git a/mail-worker/src/index.js b/mail-worker/src/index.js
+index 10a24dc..9d03622 100644
+--- a/mail-worker/src/index.js
++++ b/mail-worker/src/index.js
+@@ -1,11 +1,7 @@
+ import app from './hono/webs';
+ import { email } from './email/email';
+-import userService from './service/user-service';
+-import verifyRecordService from './service/verify-record-service';
+-import emailService from './service/email-service';
+ import kvObjService from './service/kv-obj-service';
+-import oauthService from "./service/oauth-service";
+-import analysisService from './service/analysis-service';
++import { runScheduledJob } from './runtime/scheduled-jobs';
+ export default {
+ 	 async fetch(req, env, ctx) {
+ 
+@@ -25,15 +21,6 @@ export default {
+ 	},
+ 	email: email,
+ 	async scheduled(c, env, ctx) {
+-		if (c.cron === '*/30 * * * *') {
+-			await analysisService.refreshEchartsCache({ env })
+-			return;
+-		}
+-
+-		await verifyRecordService.clearRecord({ env })
+-		await userService.resetDaySendCount({ env })
+-		await emailService.completeReceiveAll({ env })
+-		await oauthService.clearNoBindOathUser({ env })
+-		await analysisService.refreshEchartsCache({ env })
++		await runScheduledJob(c.cron, env);
+ 	},
+ };
+diff --git a/mail-worker/src/node-app.js b/mail-worker/src/node-app.js
+new file mode 100644
+index 0000000..fa4a072
+--- /dev/null
++++ b/mail-worker/src/node-app.js
+@@ -0,0 +1,156 @@
++import fs from 'node:fs/promises';
++import path from 'node:path';
++
++import { Hono } from 'hono';
++
++import apiApp from './hono/webs';
++import { dbInit } from './init/init';
++import kvObjService from './service/kv-obj-service';
++
++const MIME_TYPES = new Map([
++	['.css', 'text/css; charset=utf-8'],
++	['.gif', 'image/gif'],
++	['.html', 'text/html; charset=utf-8'],
++	['.ico', 'image/x-icon'],
++	['.jpeg', 'image/jpeg'],
++	['.jpg', 'image/jpeg'],
++	['.js', 'text/javascript; charset=utf-8'],
++	['.json', 'application/json; charset=utf-8'],
++	['.map', 'application/json; charset=utf-8'],
++	['.png', 'image/png'],
++	['.svg', 'image/svg+xml'],
++	['.txt', 'text/plain; charset=utf-8'],
++	['.webmanifest', 'application/manifest+json'],
++	['.webp', 'image/webp'],
++	['.woff', 'font/woff'],
++	['.woff2', 'font/woff2']
++]);
++
++export function createNodeApplication(options) {
++	const { env, staticDir } = options;
++	const logger = options.logger || console;
++	const app = new Hono();
++
++	app.get('/healthz', async c => {
++		try {
++			const database = await env.db.prepare('SELECT 1 AS ok').first();
++			return c.json({
++				ok: Number(database?.ok) === 1,
++				runtime: 'node',
++				database: 'sqlite'
++			});
++		} catch (error) {
++			logger.error('healthcheck_failed', error);
++			return c.json({ ok: false, runtime: 'node', database: 'error' }, 503);
++		}
++	});
++
++	const dispatchApi = async c => {
++		const url = new URL(c.req.raw.url);
++		url.pathname = url.pathname.replace(/^\/api(?=\/|$)/, '') || '/';
++		const request = new Request(url, c.req.raw);
++		return apiApp.fetch(request, env, createExecutionContext(logger));
++	};
++
++	app.all('/api', dispatchApi);
++	app.all('/api/*', dispatchApi);
++
++	const serveStoredObject = async c => {
++		const key = c.req.path.substring(1);
++		const localObject = await env.r2?.get?.(key);
++		if (localObject) {
++			const headers = new Headers();
++			localObject.writeHttpMetadata?.(headers);
++			return new Response(localObject.body, { headers });
++		}
++		const response = await kvObjService.toObjResp({ env }, key);
++		return response || c.notFound();
++	};
++	app.get('/static/*', serveStoredObject);
++	app.get('/attachments/*', serveStoredObject);
++
++	app.get('*', async c => {
++		const pathname = decodePathname(new URL(c.req.url).pathname);
++		const requestedPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
++		const direct = await readStaticFile(staticDir, requestedPath);
++		if (direct) return toStaticResponse(c.req.method, direct);
++
++		const fallback = await readStaticFile(staticDir, 'index.html');
++		if (fallback) return toStaticResponse(c.req.method, fallback, 'no-cache');
++		return c.text('Cloud Mail frontend is not built', 503);
++	});
++
++	return app;
++}
++
++export async function initializeLocalDatabase(env, logger = console) {
++	const values = new Map();
++	const context = {
++		env,
++		req: {
++			param(name) {
++				return name === 'secret' ? env.jwt_secret : '';
++			}
++		},
++		set(key, value) {
++			values.set(key, value);
++		},
++		get(key) {
++			return values.get(key);
++		},
++		text(body, status = 200) {
++			return new Response(body, { status });
++		}
++	};
++
++	const response = await dbInit.init(context);
++	if (response.status >= 400) {
++		throw new Error(`database initialization failed with HTTP ${response.status}`);
++	}
++	logger.info('database_initialized');
++}
++
++function createExecutionContext(logger) {
++	return {
++		waitUntil(promise) {
++			Promise.resolve(promise).catch(error => logger.error('background_task_failed', error));
++		},
++		passThroughOnException() {}
++	};
++}
++
++async function readStaticFile(root, relativePath) {
++	const normalizedRoot = path.resolve(root);
++	const candidate = path.resolve(normalizedRoot, relativePath);
++	if (candidate !== normalizedRoot && !candidate.startsWith(`${normalizedRoot}${path.sep}`)) {
++		return null;
++	}
++	try {
++		const stat = await fs.stat(candidate);
++		if (!stat.isFile()) return null;
++		return {
++			body: await fs.readFile(candidate),
++			contentType: MIME_TYPES.get(path.extname(candidate).toLowerCase()) || 'application/octet-stream'
++		};
++	} catch (error) {
++		if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null;
++		throw error;
++	}
++}
++
++function toStaticResponse(method, file, cacheControl = 'public, max-age=3600') {
++	return new Response(method === 'HEAD' ? null : file.body, {
++		headers: {
++			'Cache-Control': cacheControl,
++			'Content-Type': file.contentType
++		}
++	});
++}
++
++function decodePathname(value) {
++	try {
++		return decodeURIComponent(value);
++	} catch {
++		return value;
++	}
++}
+diff --git a/mail-worker/src/node-entry.js b/mail-worker/src/node-entry.js
+new file mode 100644
+index 0000000..d6a9f5b
+--- /dev/null
++++ b/mail-worker/src/node-entry.js
+@@ -0,0 +1,46 @@
++import { serve } from '@hono/node-server';
++
++import { createNodeApplication, initializeLocalDatabase } from './node-app';
++import { createLocalEnvironment, loadLocalConfig } from './runtime/local/config';
++import { startLocalScheduler } from './runtime/scheduled-jobs';
++
++async function main() {
++	const config = loadLocalConfig();
++	const runtime = createLocalEnvironment(config);
++
++	if (config.autoInitDatabase) {
++		await initializeLocalDatabase(runtime.env);
++	}
++
++	const app = createNodeApplication({
++		env: runtime.env,
++		staticDir: config.staticDir
++	});
++	const stopScheduler = startLocalScheduler(runtime.env);
++	const server = serve({
++		fetch: app.fetch,
++		hostname: config.host,
++		port: config.port
++	});
++
++	console.log(`cloud_mail_listening host=${config.host} port=${config.port}`);
++
++	let stopping = false;
++	const shutdown = async signal => {
++		if (stopping) return;
++		stopping = true;
++		console.log(`cloud_mail_stopping signal=${signal}`);
++		stopScheduler();
++		await new Promise(resolve => server.close(resolve));
++		await runtime.close();
++		process.exitCode = 0;
++	};
++
++	process.on('SIGINT', () => void shutdown('SIGINT'));
++	process.on('SIGTERM', () => void shutdown('SIGTERM'));
++}
++
++main().catch(error => {
++	console.error('cloud_mail_start_failed', error);
++	process.exitCode = 1;
++});
+diff --git a/mail-worker/src/runtime/local/config.js b/mail-worker/src/runtime/local/config.js
+new file mode 100644
+index 0000000..6d802b0
+--- /dev/null
++++ b/mail-worker/src/runtime/local/config.js
+@@ -0,0 +1,141 @@
++import fs from 'node:fs';
++import path from 'node:path';
++
++import { createD1CompatDatabase } from './d1-compat.js';
++import { createLocalKvNamespace } from './kv-compat.js';
++import { createLocalObjectStorage } from './object-storage.js';
++
++const workerRoot = path.resolve(process.env.WORKER_ROOT || process.cwd());
++
++export function loadLocalConfig(source = process.env) {
++	const dataDir = path.resolve(source.DATA_DIR || path.join(workerRoot, 'data'));
++	const databasePath = path.resolve(source.DB_PATH || path.join(dataDir, 'cloud-mail.sqlite'));
++	const kvDir = path.resolve(source.KV_DIR || path.join(dataDir, 'kv'));
++	const objectDir = path.resolve(source.OBJECT_DIR || path.join(dataDir, 'objects'));
++	const staticDir = path.resolve(source.STATIC_DIR || path.join(workerRoot, 'dist'));
++	const domains = parseDomains(source.MAIL_DOMAINS || source.DOMAIN || '[]');
++	const jwtSecret = String(source.JWT_SECRET || '').trim();
++	const admin = String(source.ADMIN_EMAIL || source.ADMIN || '').trim().toLowerCase();
++
++	if (!jwtSecret) {
++		throw new Error('JWT_SECRET is required');
++	}
++	if (!admin) {
++		throw new Error('ADMIN_EMAIL is required');
++	}
++	if (domains.length === 0) {
++		throw new Error('MAIL_DOMAINS must contain at least one domain');
++	}
++
++	return {
++		host: source.HOST || '0.0.0.0',
++		port: positiveInteger(source.PORT, 8787),
++		dataDir,
++		databasePath,
++		kvDir,
++		objectDir,
++		staticDir,
++		autoInitDatabase: parseBoolean(source.AUTO_INIT_DATABASE, true),
++		env: {
++			admin,
++			domain: domains,
++			jwt_secret: jwtSecret,
++			orm_log: parseBoolean(source.ORM_LOG, false),
++			analysis_cache: parseBoolean(source.ANALYSIS_CACHE, false),
++			ai_model: source.AI_MODEL || '',
++			project_link: parseBoolean(source.PROJECT_LINK, true),
++			linuxdo_switch: parseBoolean(source.LINUXDO_SWITCH, false),
++			linuxdo_client_id: source.LINUXDO_CLIENT_ID || '',
++			linuxdo_client_secret: source.LINUXDO_CLIENT_SECRET || '',
++			linuxdo_callback_url: source.LINUXDO_CALLBACK_URL || '',
++			daily_job_hour: integerInRange(source.DAILY_JOB_HOUR, 0, 23, 0),
++			INTERNAL_EMAIL_SECRET: source.INTERNAL_EMAIL_SECRET || '',
++			INTERNAL_EMAIL_MAX_BYTES: positiveInteger(source.INTERNAL_EMAIL_MAX_BYTES, 25 * 1024 * 1024),
++			INTERNAL_EMAIL_MAX_SKEW_SECONDS: positiveInteger(source.INTERNAL_EMAIL_MAX_SKEW_SECONDS, 300),
++			internal_email_secret: source.INTERNAL_EMAIL_SECRET || '',
++			internal_email_max_bytes: positiveInteger(source.INTERNAL_EMAIL_MAX_BYTES, 25 * 1024 * 1024),
++			internal_email_max_skew_seconds: positiveInteger(source.INTERNAL_EMAIL_MAX_SKEW_SECONDS, 300)
++		}
++	};
++}
++
++export function createLocalEnvironment(config, options = {}) {
++	fs.mkdirSync(config.dataDir, { recursive: true });
++	fs.mkdirSync(path.dirname(config.databasePath), { recursive: true });
++	fs.mkdirSync(config.kvDir, { recursive: true });
++	fs.mkdirSync(config.objectDir, { recursive: true });
++
++	const logger = options.logger || console;
++	const db = createD1CompatDatabase({
++		path: config.databasePath,
++		logger: config.env.orm_log ? logger : undefined
++	});
++	const kv = createLocalKvNamespace({ rootDir: config.kvDir, logger });
++	const r2 = createLocalObjectStorage({ rootDir: config.objectDir, logger });
++	const env = {
++		...config.env,
++		db,
++		kv,
++		r2,
++		ai: createDisabledAi()
++	};
++
++	return {
++		env,
++		async close() {
++			await Promise.resolve(kv.close?.());
++			await Promise.resolve(r2.close?.());
++			await Promise.resolve(db.close?.());
++		}
++	};
++}
++
++function parseDomains(value) {
++	if (Array.isArray(value)) return normalizeDomains(value);
++	const text = String(value || '').trim();
++	if (!text) return [];
++	try {
++		const parsed = JSON.parse(text);
++		if (Array.isArray(parsed)) return normalizeDomains(parsed);
++	} catch {
++		// Comma-separated configuration is supported for Docker environment files.
++	}
++	return normalizeDomains(text.split(','));
++}
++
++function normalizeDomains(values) {
++	return [...new Set(values
++		.map(value => String(value || '').trim().toLowerCase().replace(/^@/, '').replace(/\.$/, ''))
++		.filter(Boolean))];
++}
++
++function parseBoolean(value, fallback) {
++	if (value === undefined || value === null || value === '') return fallback;
++	if (typeof value === 'boolean') return value;
++	return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase());
++}
++
++function positiveInteger(value, fallback) {
++	const parsed = Number.parseInt(String(value ?? ''), 10);
++	return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
++}
++
++function integerInRange(value, min, max, fallback) {
++	const parsed = Number.parseInt(String(value ?? ''), 10);
++	return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
++}
++
++function createDisabledAi() {
++	return {
++		async run() {
++			return { response: '{"code":""}' };
++		}
++	};
++}
++
++export const localConfigInternals = {
++	parseDomains,
++	parseBoolean,
++	positiveInteger,
++	integerInRange
++};
+diff --git a/mail-worker/src/runtime/local/d1-compat.js b/mail-worker/src/runtime/local/d1-compat.js
+new file mode 100644
+index 0000000..943b0a0
+--- /dev/null
++++ b/mail-worker/src/runtime/local/d1-compat.js
+@@ -0,0 +1,275 @@
++import BetterSqlite3 from 'better-sqlite3';
++
++const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
++
++function createVerboseLogger(logger) {
++	if (typeof logger === 'function') return logger;
++	if (!logger || typeof logger !== 'object') return undefined;
++
++	for (const method of ['debug', 'info', 'log']) {
++		if (typeof logger[method] === 'function') {
++			return sql => logger[method](sql);
++		}
++	}
++	return undefined;
++}
++
++function normalizeBinding(value) {
++	if (value instanceof ArrayBuffer) {
++		return Buffer.from(value);
++	}
++	if (ArrayBuffer.isView(value) && !Buffer.isBuffer(value)) {
++		return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
++	}
++	return value;
++}
++
++function normalizeBindings(values) {
++	return values.map(normalizeBinding);
++}
++
++function statementCount(sql) {
++	let count = 0;
++	let hasContent = false;
++	let quote = null;
++	let lineComment = false;
++	let blockComment = false;
++
++	for (let index = 0; index < sql.length; index += 1) {
++		const char = sql[index];
++		const next = sql[index + 1];
++
++		if (lineComment) {
++			if (char === '\n') lineComment = false;
++			continue;
++		}
++		if (blockComment) {
++			if (char === '*' && next === '/') {
++				blockComment = false;
++				index += 1;
++			}
++			continue;
++		}
++		if (quote) {
++			if (char === quote) {
++				if (next === quote) {
++					index += 1;
++				} else {
++					quote = null;
++				}
++			}
++			continue;
++		}
++		if (char === '-' && next === '-') {
++			lineComment = true;
++			index += 1;
++			continue;
++		}
++		if (char === '/' && next === '*') {
++			blockComment = true;
++			index += 1;
++			continue;
++		}
++		if (char === "'" || char === '"' || char === '`') {
++			quote = char;
++			hasContent = true;
++			continue;
++		}
++		if (char === ';') {
++			if (hasContent) count += 1;
++			hasContent = false;
++			continue;
++		}
++		if (!/\s/.test(char)) hasContent = true;
++	}
++
++	return count + (hasContent ? 1 : 0);
++}
++
++function databaseSize(database) {
++	const pageCount = database.pragma('page_count', { simple: true });
++	const pageSize = database.pragma('page_size', { simple: true });
++	return Number(pageCount) * Number(pageSize);
++}
++
++function resultMeta(database, startedAt, changes = 0, lastRowId = 0, rowsRead = 0) {
++	return {
++		changed_db: changes > 0,
++		changes,
++		duration: performance.now() - startedAt,
++		last_row_id: Number(lastRowId || 0),
++		rows_read: rowsRead,
++		rows_written: changes,
++		size_after: databaseSize(database),
++	};
++}
++
++class LocalD1PreparedStatement {
++	constructor(owner, sql, bindings = []) {
++		this.owner = owner;
++		this.sql = sql;
++		this.bindings = bindings;
++	}
++
++	bind(...values) {
++		this.owner.assertOpen();
++		return new LocalD1PreparedStatement(this.owner, this.sql, normalizeBindings(values));
++	}
++
++	async first(columnName) {
++		return this.execute('first', { columnName });
++	}
++
++	async all() {
++		return this.execute('all');
++	}
++
++	async run() {
++		return this.execute('run');
++	}
++
++	async raw(options = {}) {
++		return this.execute('raw', options);
++	}
++
++	execute(mode, options = {}) {
++		this.owner.assertOpen();
++		const startedAt = performance.now();
++		const beforeChanges = this.owner.totalChanges();
++		const statement = this.owner.native.prepare(this.sql);
++
++		if (mode === 'first') {
++			if (!statement.reader) {
++				statement.run(...this.bindings);
++				return null;
++			}
++			const row = statement.get(...this.bindings);
++			if (row === undefined) return null;
++			if (options.columnName === undefined) return row;
++			if (!Object.hasOwn(row, options.columnName)) {
++				throw new Error(`Column not found: ${options.columnName}`);
++			}
++			return row[options.columnName];
++		}
++
++		if (mode === 'raw') {
++			if (!statement.reader) {
++				statement.run(...this.bindings);
++				return [];
++			}
++			const rows = statement.raw(true).all(...this.bindings);
++			if (options.columnNames === true) {
++				return [statement.columns().map(column => column.name), ...rows];
++			}
++			return rows;
++		}
++
++		let results = [];
++		let changes = 0;
++		let lastRowId = 0;
++		if (statement.reader) {
++			results = statement.all(...this.bindings);
++			changes = this.owner.totalChanges() - beforeChanges;
++			lastRowId = this.owner.lastInsertRowId();
++		} else {
++			const info = statement.run(...this.bindings);
++			changes = Number(info.changes);
++			lastRowId = info.lastInsertRowid;
++		}
++
++		return {
++			success: true,
++			results,
++			meta: resultMeta(this.owner.native, startedAt, changes, lastRowId, results.length),
++		};
++	}
++}
++
++export class LocalD1Database {
++	constructor(filename = ':memory:', options = {}) {
++		const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
++		const connectionOptions = { timeout: busyTimeoutMs };
++		const verbose = options.verbose ?? createVerboseLogger(options.logger);
++		if (options.fileMustExist !== undefined) {
++			connectionOptions.fileMustExist = options.fileMustExist;
++		}
++		if (options.readonly !== undefined) {
++			connectionOptions.readonly = options.readonly;
++		}
++		if (verbose !== undefined) {
++			connectionOptions.verbose = verbose;
++		}
++
++		this.closed = false;
++		this.native = new BetterSqlite3(filename, connectionOptions);
++
++		this.native.pragma(`busy_timeout = ${Number(busyTimeoutMs)}`);
++		if (!options.readonly) {
++			this.native.pragma('journal_mode = WAL');
++		}
++	}
++
++	assertOpen() {
++		if (this.closed || !this.native.open) {
++			throw new Error('Local D1 database is closed');
++		}
++	}
++
++	totalChanges() {
++		return Number(this.native.prepare('SELECT total_changes() AS value').pluck().get());
++	}
++
++	lastInsertRowId() {
++		return this.native.prepare('SELECT last_insert_rowid() AS value').pluck().get();
++	}
++
++	prepare(sql) {
++		this.assertOpen();
++		return new LocalD1PreparedStatement(this, sql);
++	}
++
++	async batch(statements) {
++		this.assertOpen();
++		if (!Array.isArray(statements)) {
++			throw new TypeError('batch() expects an array of prepared statements');
++		}
++		for (const statement of statements) {
++			if (!(statement instanceof LocalD1PreparedStatement) || statement.owner !== this) {
++				throw new TypeError('batch() only accepts statements prepared by this database');
++			}
++		}
++
++		const executeBatch = this.native.transaction(items =>
++			items.map(statement => statement.execute('run')),
++		);
++		return executeBatch(statements);
++	}
++
++	async exec(sql) {
++		this.assertOpen();
++		const startedAt = performance.now();
++		this.native.exec(sql);
++		return {
++			count: statementCount(sql),
++			duration: performance.now() - startedAt,
++		};
++	}
++
++	async close() {
++		if (!this.closed && this.native.open) {
++			this.native.close();
++		}
++		this.closed = true;
++	}
++}
++
++export function createLocalD1Database(filename, options) {
++	return new LocalD1Database(filename, options);
++}
++
++export function createD1CompatDatabase(options = {}) {
++	const { path = ':memory:', ...databaseOptions } = options;
++	return new LocalD1Database(path, databaseOptions);
++}
++
++export default createLocalD1Database;
+diff --git a/mail-worker/src/runtime/local/kv-compat.js b/mail-worker/src/runtime/local/kv-compat.js
+new file mode 100644
+index 0000000..2dfa27d
+--- /dev/null
++++ b/mail-worker/src/runtime/local/kv-compat.js
+@@ -0,0 +1,230 @@
++import { createHash } from 'node:crypto';
++import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
++import path from 'node:path';
++
++const DEFAULT_LIST_LIMIT = 1000;
++
++function resolveDirectory(input) {
++	const directory = typeof input === 'string' ? input : input?.directory ?? input?.rootDir;
++	if (!directory) {
++		throw new TypeError('A storage directory is required');
++	}
++	return path.resolve(directory);
++}
++
++function digestKey(key) {
++	return createHash('sha256').update(key).digest('hex');
++}
++
++function normalizeType(options) {
++	const type = typeof options === 'string' ? options : options?.type ?? 'text';
++	if (!['text', 'json', 'arrayBuffer'].includes(type)) {
++		throw new TypeError(`Unsupported KV value type: ${type}`);
++	}
++	return type;
++}
++
++async function toBuffer(value) {
++	if (typeof value === 'string') return Buffer.from(value);
++	if (value instanceof ArrayBuffer) return Buffer.from(value);
++	if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
++	if (typeof Blob !== 'undefined' && value instanceof Blob) return Buffer.from(await value.arrayBuffer());
++	if (value?.getReader) {
++		const chunks = [];
++		const reader = value.getReader();
++		for (;;) {
++			const { done, value: chunk } = await reader.read();
++			if (done) break;
++			chunks.push(Buffer.from(chunk));
++		}
++		return Buffer.concat(chunks);
++	}
++	throw new TypeError('KV values must be strings, ArrayBuffers, ArrayBuffer views, Blobs, or ReadableStreams');
++}
++
++function toArrayBuffer(buffer) {
++	return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
++}
++
++function encodeCursor(name) {
++	return Buffer.from(name).toString('base64url');
++}
++
++function decodeCursor(cursor) {
++	if (!cursor) return null;
++	try {
++		return Buffer.from(cursor, 'base64url').toString();
++	} catch {
++		return null;
++	}
++}
++
++export class LocalKVNamespace {
++	constructor(directory, options = {}) {
++		this.directory = resolveDirectory(directory);
++		this.valuesDirectory = path.join(this.directory, 'values');
++		this.metadataDirectory = path.join(this.directory, 'metadata');
++		this.now = options.now ?? (() => Date.now());
++		this.logger = options.logger ?? console;
++		this.ready = Promise.all([
++			mkdir(this.valuesDirectory, { recursive: true }),
++			mkdir(this.metadataDirectory, { recursive: true })
++		]);
++		this.writeQueue = Promise.resolve();
++	}
++
++	pathsFor(key) {
++		if (typeof key !== 'string' || key.length === 0) {
++			throw new TypeError('KV key must be a non-empty string');
++		}
++		const id = digestKey(key);
++		return {
++			value: path.join(this.valuesDirectory, `${id}.bin`),
++			metadata: path.join(this.metadataDirectory, `${id}.json`)
++		};
++	}
++
++	enqueue(operation) {
++		const pending = this.writeQueue.then(operation, operation);
++		this.writeQueue = pending.catch(() => {});
++		return pending;
++	}
++
++	async readEntry(key) {
++		await this.ready;
++		const paths = this.pathsFor(key);
++		try {
++			const record = JSON.parse(await readFile(paths.metadata, 'utf8'));
++			if (record.key !== key) return null;
++			if (record.expiration != null && record.expiration <= Math.floor(this.now() / 1000)) {
++				await this.removePaths(paths);
++				this.logger?.debug?.(`Expired local KV key removed: ${key}`);
++				return null;
++			}
++			const value = await readFile(paths.value);
++			return { record, value };
++		} catch (error) {
++			if (error?.code === 'ENOENT') return null;
++			throw error;
++		}
++	}
++
++	async removePaths(paths) {
++		await Promise.all([
++			rm(paths.value, { force: true }),
++			rm(paths.metadata, { force: true })
++		]);
++	}
++
++	async get(key, options) {
++		const entry = await this.readEntry(key);
++		if (!entry) return null;
++		return this.decode(entry.value, normalizeType(options));
++	}
++
++	async getWithMetadata(key, options) {
++		const entry = await this.readEntry(key);
++		if (!entry) return { value: null, metadata: null };
++		return {
++			value: this.decode(entry.value, normalizeType(options)),
++			metadata: entry.record.metadata ?? null
++		};
++	}
++
++	decode(value, type) {
++		if (type === 'arrayBuffer') return toArrayBuffer(value);
++		const text = value.toString('utf8');
++		return type === 'json' ? JSON.parse(text) : text;
++	}
++
++	async put(key, value, options = {}) {
++		const paths = this.pathsFor(key);
++		const content = await toBuffer(value);
++		const nowSeconds = Math.floor(this.now() / 1000);
++		let expiration = options.expiration == null ? null : Number(options.expiration);
++		if (options.expirationTtl != null) {
++			const ttl = Number(options.expirationTtl);
++			if (!Number.isFinite(ttl) || ttl <= 0) throw new TypeError('expirationTtl must be greater than zero');
++			expiration = nowSeconds + ttl;
++		}
++		if (expiration != null && (!Number.isFinite(expiration) || expiration <= 0)) {
++			throw new TypeError('expiration must be a positive Unix timestamp');
++		}
++		const record = {
++			key,
++			expiration,
++			metadata: options.metadata ?? null,
++			updatedAt: new Date(this.now()).toISOString()
++		};
++
++		await this.ready;
++		return this.enqueue(async () => {
++			const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
++			const valueTemp = `${paths.value}.${suffix}.tmp`;
++			const metadataTemp = `${paths.metadata}.${suffix}.tmp`;
++			try {
++				await writeFile(valueTemp, content);
++				await writeFile(metadataTemp, JSON.stringify(record));
++				await rename(valueTemp, paths.value);
++				await rename(metadataTemp, paths.metadata);
++			} finally {
++				await Promise.all([rm(valueTemp, { force: true }), rm(metadataTemp, { force: true })]);
++			}
++		});
++	}
++
++	async delete(key) {
++		const paths = this.pathsFor(key);
++		await this.ready;
++		return this.enqueue(() => this.removePaths(paths));
++	}
++
++	async list(options = {}) {
++		await this.ready;
++		const prefix = options.prefix ?? '';
++		const limit = Math.max(1, Math.min(DEFAULT_LIST_LIMIT, Number(options.limit) || DEFAULT_LIST_LIMIT));
++		const after = decodeCursor(options.cursor);
++		const files = await readdir(this.metadataDirectory);
++		const entries = [];
++
++		for (const file of files) {
++			if (!file.endsWith('.json')) continue;
++			try {
++				const record = JSON.parse(await readFile(path.join(this.metadataDirectory, file), 'utf8'));
++				if (record.expiration != null && record.expiration <= Math.floor(this.now() / 1000)) {
++					await this.removePaths(this.pathsFor(record.key));
++					continue;
++				}
++				if (record.key.startsWith(prefix) && (after == null || record.key > after)) entries.push(record);
++			} catch (error) {
++				if (error?.code !== 'ENOENT') throw error;
++			}
++		}
++
++		entries.sort((left, right) => left.key.localeCompare(right.key));
++		const page = entries.slice(0, limit);
++		const listComplete = entries.length <= limit;
++		return {
++			keys: page.map((entry) => ({
++				name: entry.key,
++				expiration: entry.expiration ?? undefined,
++				metadata: entry.metadata ?? undefined
++			})),
++			list_complete: listComplete,
++			cursor: listComplete || page.length === 0 ? '' : encodeCursor(page.at(-1).key)
++		};
++	}
++}
++
++export function createLocalKvNamespace(options = {}) {
++	return new LocalKVNamespace(options.rootDir, {
++		logger: options.logger,
++		now: options.now
++	});
++}
++
++export function createLocalKV(directory, options) {
++	return new LocalKVNamespace(directory, options);
++}
++
++export default LocalKVNamespace;
+diff --git a/mail-worker/src/runtime/local/object-storage.js b/mail-worker/src/runtime/local/object-storage.js
+new file mode 100644
+index 0000000..d3facde
+--- /dev/null
++++ b/mail-worker/src/runtime/local/object-storage.js
+@@ -0,0 +1,166 @@
++import { createHash } from 'node:crypto';
++import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
++import path from 'node:path';
++
++function resolveDirectory(input) {
++	const directory = typeof input === 'string' ? input : input?.directory ?? input?.rootDir;
++	if (!directory) throw new TypeError('A storage directory is required');
++	return path.resolve(directory);
++}
++
++function digestKey(key) {
++	return createHash('sha256').update(key).digest('hex');
++}
++
++async function toBuffer(value) {
++	if (typeof value === 'string') return Buffer.from(value);
++	if (value instanceof ArrayBuffer) return Buffer.from(value);
++	if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
++	if (typeof Blob !== 'undefined' && value instanceof Blob) return Buffer.from(await value.arrayBuffer());
++	if (value?.getReader) {
++		const chunks = [];
++		const reader = value.getReader();
++		for (;;) {
++			const { done, value: chunk } = await reader.read();
++			if (done) break;
++			chunks.push(Buffer.from(chunk));
++		}
++		return Buffer.concat(chunks);
++	}
++	throw new TypeError('Object values must be strings, ArrayBuffers, ArrayBuffer views, Blobs, or ReadableStreams');
++}
++
++function toArrayBuffer(buffer) {
++	return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
++}
++
++class LocalR2ObjectBody {
++	constructor(record, content) {
++		Object.assign(this, record);
++		this.content = content;
++		this.bodyUsed = false;
++		this.body = new ReadableStream({
++			start: (controller) => {
++				controller.enqueue(new Uint8Array(content));
++				controller.close();
++			}
++		});
++	}
++
++	async arrayBuffer() {
++		return toArrayBuffer(this.content);
++	}
++
++	async text() {
++		return this.content.toString('utf8');
++	}
++
++	async json() {
++		return JSON.parse(await this.text());
++	}
++
++	async blob() {
++		return new Blob([this.content], { type: this.httpMetadata?.contentType ?? '' });
++	}
++
++	writeHttpMetadata(headers) {
++		const metadata = this.httpMetadata ?? {};
++		if (metadata.contentType) headers.set('content-type', metadata.contentType);
++		if (metadata.contentLanguage) headers.set('content-language', metadata.contentLanguage);
++		if (metadata.contentDisposition) headers.set('content-disposition', metadata.contentDisposition);
++		if (metadata.contentEncoding) headers.set('content-encoding', metadata.contentEncoding);
++		if (metadata.cacheControl) headers.set('cache-control', metadata.cacheControl);
++		if (metadata.cacheExpiry) headers.set('expires', new Date(metadata.cacheExpiry).toUTCString());
++	}
++}
++
++export class LocalObjectStorage {
++	constructor(directory, options = {}) {
++		this.directory = resolveDirectory(directory);
++		this.objectsDirectory = path.join(this.directory, 'objects');
++		this.metadataDirectory = path.join(this.directory, 'metadata');
++		this.logger = options.logger ?? console;
++		this.ready = Promise.all([
++			mkdir(this.objectsDirectory, { recursive: true }),
++			mkdir(this.metadataDirectory, { recursive: true })
++		]);
++		this.writeQueue = Promise.resolve();
++	}
++
++	pathsFor(key) {
++		if (typeof key !== 'string' || key.length === 0) throw new TypeError('Object key must be a non-empty string');
++		const id = digestKey(key);
++		return {
++			object: path.join(this.objectsDirectory, `${id}.bin`),
++			metadata: path.join(this.metadataDirectory, `${id}.json`)
++		};
++	}
++
++	enqueue(operation) {
++		const pending = this.writeQueue.then(operation, operation);
++		this.writeQueue = pending.catch(() => {});
++		return pending;
++	}
++
++	async put(key, value, options = {}) {
++		const paths = this.pathsFor(key);
++		const content = await toBuffer(value);
++		const etag = createHash('md5').update(content).digest('hex');
++		const record = {
++			key,
++			size: content.byteLength,
++			etag,
++			httpEtag: `"${etag}"`,
++			uploaded: new Date().toISOString(),
++			httpMetadata: options.httpMetadata ?? {},
++			customMetadata: options.customMetadata ?? {}
++		};
++
++		await this.ready;
++		await this.enqueue(async () => {
++			const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
++			const objectTemp = `${paths.object}.${suffix}.tmp`;
++			const metadataTemp = `${paths.metadata}.${suffix}.tmp`;
++			try {
++				await writeFile(objectTemp, content);
++				await writeFile(metadataTemp, JSON.stringify(record));
++				await rename(objectTemp, paths.object);
++				await rename(metadataTemp, paths.metadata);
++			} finally {
++				await Promise.all([rm(objectTemp, { force: true }), rm(metadataTemp, { force: true })]);
++			}
++		});
++		return record;
++	}
++
++	async get(key) {
++		await this.ready;
++		const paths = this.pathsFor(key);
++		try {
++			const [record, content] = await Promise.all([
++				readFile(paths.metadata, 'utf8').then(JSON.parse),
++				readFile(paths.object)
++			]);
++			if (record.key !== key) return null;
++			return new LocalR2ObjectBody(record, content);
++		} catch (error) {
++			if (error?.code === 'ENOENT') return null;
++			throw error;
++		}
++	}
++
++	async delete(keys) {
++		const keyList = Array.isArray(keys) ? keys : [keys];
++		await this.ready;
++		return this.enqueue(() => Promise.all(keyList.map(async (key) => {
++			const paths = this.pathsFor(key);
++			await Promise.all([rm(paths.object, { force: true }), rm(paths.metadata, { force: true })]);
++		})));
++	}
++}
++
++export function createLocalObjectStorage(options = {}) {
++	return new LocalObjectStorage(options.rootDir, { logger: options.logger });
++}
++
++export default LocalObjectStorage;
+diff --git a/mail-worker/src/runtime/scheduled-jobs.js b/mail-worker/src/runtime/scheduled-jobs.js
+new file mode 100644
+index 0000000..ca57586
+--- /dev/null
++++ b/mail-worker/src/runtime/scheduled-jobs.js
+@@ -0,0 +1,71 @@
++import analysisService from '../service/analysis-service';
++import emailService from '../service/email-service';
++import oauthService from '../service/oauth-service';
++import userService from '../service/user-service';
++import verifyRecordService from '../service/verify-record-service';
++
++export async function runScheduledJob(cron, env) {
++	const context = { env };
++
++	if (cron === '*/30 * * * *') {
++		await analysisService.refreshEchartsCache(context);
++		return;
++	}
++
++	await verifyRecordService.clearRecord(context);
++	await userService.resetDaySendCount(context);
++	await emailService.completeReceiveAll(context);
++	await oauthService.clearNoBindOathUser(context);
++	await analysisService.refreshEchartsCache(context);
++}
++
++export function startLocalScheduler(env, options = {}) {
++	const logger = options.logger || console;
++	const analysisIntervalMs = options.analysisIntervalMs || 30 * 60 * 1000;
++	const pollIntervalMs = options.pollIntervalMs || 60 * 1000;
++	let lastDailyRun = '';
++	let stopped = false;
++	let runningAnalysis = false;
++	let runningDaily = false;
++
++	const invoke = async (cron, kind) => {
++		const flag = kind === 'analysis' ? 'runningAnalysis' : 'runningDaily';
++		if ((flag === 'runningAnalysis' && runningAnalysis) || (flag === 'runningDaily' && runningDaily)) {
++			return;
++		}
++		if (kind === 'analysis') runningAnalysis = true;
++		if (kind === 'daily') runningDaily = true;
++		try {
++			await runScheduledJob(cron, env);
++		} catch (error) {
++			logger.error(`scheduled_job_failed kind=${kind}`, error);
++		} finally {
++			if (kind === 'analysis') runningAnalysis = false;
++			if (kind === 'daily') runningDaily = false;
++		}
++	};
++
++	const analysisTimer = setInterval(() => {
++		if (!stopped) void invoke('*/30 * * * *', 'analysis');
++	}, analysisIntervalMs);
++
++	const dailyTimer = setInterval(() => {
++		if (stopped) return;
++		const now = new Date();
++		const dateKey = now.toISOString().slice(0, 10);
++		const localHour = Number(env.daily_job_hour ?? 0);
++		if (now.getHours() === localHour && lastDailyRun !== dateKey) {
++			lastDailyRun = dateKey;
++			void invoke('0 0 * * *', 'daily');
++		}
++	}, pollIntervalMs);
++
++	analysisTimer.unref?.();
++	dailyTimer.unref?.();
++
++	return () => {
++		stopped = true;
++		clearInterval(analysisTimer);
++		clearInterval(dailyTimer);
++	};
++}
+diff --git a/mail-worker/src/security/security.js b/mail-worker/src/security/security.js
+index 5bc596c..9b91d2a 100644
+--- a/mail-worker/src/security/security.js
++++ b/mail-worker/src/security/security.js
+@@ -16,6 +16,7 @@ const exclude = [
+ 	'/webhooks',
+ 	'/init',
+ 	'/public/genToken',
++	'/internal/email/ingest',
+ 	'/telegram',
+ 	'/test',
+ 	'/oauth'
+diff --git a/mail-worker/test/internal-email-api.spec.js b/mail-worker/test/internal-email-api.spec.js
+new file mode 100644
+index 0000000..cfce7b8
+--- /dev/null
++++ b/mail-worker/test/internal-email-api.spec.js
+@@ -0,0 +1,160 @@
++import { beforeEach, describe, expect, it } from 'vitest';
++import { createHttpEmailMessage } from '../src/email/http-message-adapter';
++import {
++	createSigningPayload,
++	processInternalEmailRequest,
++	signRelayRequest
++} from '../src/api/internal-email-api';
++
++const encoder = new TextEncoder();
++const secret = 'integration-test-secret';
++let nonceCounter = 0;
++
++async function signedRequest(raw, overrides = {}) {
++	const rawBytes = encoder.encode(raw);
++	const timestamp = String(overrides.timestamp || 1786752000);
++	const nonce = overrides.nonce || `00000000-0000-4000-8000-${String(++nonceCounter).padStart(12, '0')}`;
++	const from = overrides.from || 'sender@example.com';
++	const to = overrides.to || 'inbox@example.com';
++	const key = await crypto.subtle.importKey(
++		'raw',
++		encoder.encode(secret),
++		{ name: 'HMAC', hash: 'SHA-256' },
++		false,
++		['sign']
++	);
++	const payload = createSigningPayload({ timestamp, nonce, from, to, rawBytes });
++	const signature = Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', key, payload)))
++		.map(byte => byte.toString(16).padStart(2, '0'))
++		.join('');
++
++	return new Request('https://mail.example.com/api/internal/email/ingest', {
++		method: 'POST',
++		headers: {
++			'content-type': 'message/rfc822',
++			'x-cloudmail-timestamp': timestamp,
++			'x-cloudmail-nonce': nonce,
++			'x-cloudmail-from': encodeURIComponent(from),
++			'x-cloudmail-to': encodeURIComponent(to),
++			'x-cloudmail-signature': `v1=${signature}`
++		},
++		body: rawBytes
++	});
++}
++
++beforeEach(() => {
++	nonceCounter += 100;
++});
++
++describe('HTTP email message adapter', () => {
++	it('preserves envelope, raw MIME headers, rejection, and forwarding', async () => {
++		const raw = encoder.encode('Subject: Test\r\nX-Trace: abc\r\n\r\nbody');
++		const message = createHttpEmailMessage({
++			rawBytes: raw,
++			from: 'sender@example.com',
++			to: 'inbox@example.com'
++		});
++
++		expect(message.from).toBe('sender@example.com');
++		expect(message.to).toBe('inbox@example.com');
++		expect(message.rawSize).toBe(raw.byteLength);
++		expect(message.headers.get('subject')).toBe('Test');
++		expect(await new Response(message.raw).text()).toContain('\r\n\r\nbody');
++
++		await message.forward('next@example.com');
++		expect(message.getRelayAction()).toEqual({
++			action: 'forward',
++			recipients: [{ to: 'next@example.com', headers: undefined }]
++		});
++		message.setReject('blocked');
++		expect(message.getRelayAction()).toEqual({ action: 'reject', reason: 'blocked' });
++	});
++});
++
++describe('internal email relay endpoint', () => {
++	it('exports a deterministic signing helper', async () => {
++		const parameters = {
++			secret,
++			timestamp: '1786752000',
++			nonce: '00000000-0000-4000-8000-000000000000',
++			from: 'sender@example.com',
++			to: 'inbox@example.com',
++			rawBytes: encoder.encode('Subject: signed\r\n\r\nbody')
++		};
++		expect(await signRelayRequest(parameters)).toBe(
++			'v1=16a051247cfaeedb7fff4cdedbc29eb6b3f9219007e83c6deee98370a3cd8aa8'
++		);
++		expect(await signRelayRequest(parameters)).toBe(await signRelayRequest(parameters));
++	});
++
++	it('verifies a signed request and returns the captured action', async () => {
++		const request = await signedRequest('From: sender@example.com\r\n\r\nhello');
++		const response = await processInternalEmailRequest(
++			request,
++			{ INTERNAL_EMAIL_SECRET: secret },
++			{},
++			async message => message.forward('archive@example.com'),
++			1786752000 * 1000
++		);
++
++		expect(response.status).toBe(200);
++		expect(await response.json()).toEqual({
++			action: 'forward',
++			recipients: [{ to: 'archive@example.com', headers: undefined }]
++		});
++	});
++
++	it('rejects a stale timestamp and a modified signature', async () => {
++		const stale = await signedRequest('Subject: stale\r\n\r\nbody', { timestamp: 1786751000 });
++		const staleResponse = await processInternalEmailRequest(
++			stale,
++			{ INTERNAL_EMAIL_SECRET: secret },
++			{},
++			async () => {},
++			1786752000 * 1000
++		);
++		expect(staleResponse.status).toBe(401);
++
++		const tampered = await signedRequest('Subject: signed\r\n\r\nbody');
++		const headers = new Headers(tampered.headers);
++		headers.set('x-cloudmail-to', encodeURIComponent('other@example.com'));
++		const tamperedResponse = await processInternalEmailRequest(
++			new Request(tampered.url, { method: 'POST', headers, body: await tampered.arrayBuffer() }),
++			{ INTERNAL_EMAIL_SECRET: secret },
++			{},
++			async () => {},
++			1786752000 * 1000
++		);
++		expect(tamperedResponse.status).toBe(401);
++	});
++
++	it('rejects replayed nonces and oversized messages', async () => {
++		const request = await signedRequest('Subject: replay\r\n\r\nbody');
++		const first = await processInternalEmailRequest(
++			request.clone(),
++			{ INTERNAL_EMAIL_SECRET: secret },
++			{},
++			async () => {},
++			1786752000 * 1000
++		);
++		const replay = await processInternalEmailRequest(
++			request,
++			{ INTERNAL_EMAIL_SECRET: secret },
++			{},
++			async () => {},
++			1786752000 * 1000
++		);
++		expect(first.status).toBe(200);
++		expect(replay.status).toBe(409);
++
++		const oversized = await signedRequest('123456789');
++		const sizeResponse = await processInternalEmailRequest(
++			oversized,
++			{ INTERNAL_EMAIL_SECRET: secret, INTERNAL_EMAIL_MAX_BYTES: '8' },
++			{},
++			async () => {},
++			1786752000 * 1000
++		);
++		expect(sizeResponse.status).toBe(413);
++	});
++});
+diff --git a/mail-worker/test/local-d1-compat.spec.js b/mail-worker/test/local-d1-compat.spec.js
+new file mode 100644
+index 0000000..69b4a20
+--- /dev/null
++++ b/mail-worker/test/local-d1-compat.spec.js
+@@ -0,0 +1,170 @@
++// @vitest-environment node
++
++import { afterEach, describe, expect, it } from 'vitest';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { join } from 'node:path';
++import { tmpdir } from 'node:os';
++import {
++	createD1CompatDatabase,
++	createLocalD1Database,
++} from '../src/runtime/local/d1-compat.js';
++
++const resources = [];
++
++function openDatabase(options) {
++	const directory = mkdtempSync(join(tmpdir(), 'cloudmail-d1-'));
++	const database = createLocalD1Database(join(directory, 'mail.db'), options);
++	resources.push({ database, directory });
++	return database;
++}
++
++afterEach(async () => {
++	for (const { database, directory } of resources.splice(0)) {
++		await database.close();
++		rmSync(directory, { force: true, recursive: true });
++	}
++});
++
++describe('LocalD1Database', () => {
++	it('enables WAL and configures busy_timeout', async () => {
++		const database = openDatabase({ busyTimeoutMs: 1_234 });
++
++		expect(await database.prepare('PRAGMA journal_mode').first('journal_mode')).toBe('wal');
++		expect(await database.prepare('PRAGMA busy_timeout').first('timeout')).toBe(1_234);
++	});
++
++	it('exposes the runtime factory with path and logger options', async () => {
++		const directory = mkdtempSync(join(tmpdir(), 'cloudmail-d1-factory-'));
++		const path = join(directory, 'mail.db');
++		const statements = [];
++		const database = createD1CompatDatabase({
++			path,
++			logger: sql => statements.push(sql),
++		});
++		resources.push({ database, directory });
++
++		expect(database).toMatchObject({
++			prepare: expect.any(Function),
++			batch: expect.any(Function),
++			exec: expect.any(Function),
++			close: expect.any(Function),
++		});
++		await database.prepare('SELECT 1 AS value').first();
++		expect(statements).toContain('SELECT 1 AS value');
++	});
++
++	it('supports exec, bind, first, all, run, and raw', async () => {
++		const database = openDatabase();
++		const executed = await database.exec(`
++			CREATE TABLE mailbox (id INTEGER PRIMARY KEY, address TEXT UNIQUE, payload BLOB);
++			CREATE INDEX mailbox_address_idx ON mailbox(address);
++		`);
++		expect(executed.count).toBe(2);
++		expect(executed.duration).toBeGreaterThanOrEqual(0);
++
++		const inserted = await database
++			.prepare('INSERT INTO mailbox (address, payload) VALUES (?, ?)')
++			.bind('first@example.test', new Uint8Array([1, 2, 3]))
++			.run();
++		expect(inserted.success).toBe(true);
++		expect(inserted.results).toEqual([]);
++		expect(inserted.meta).toMatchObject({
++			changed_db: true,
++			changes: 1,
++			last_row_id: 1,
++			rows_read: 0,
++			rows_written: 1,
++		});
++
++		expect(
++			await database.prepare('SELECT address FROM mailbox WHERE id = ?').bind(1).first(),
++		).toEqual({ address: 'first@example.test' });
++		expect(
++			await database
++				.prepare('SELECT address FROM mailbox WHERE id = ?')
++				.bind(1)
++				.first('address'),
++		).toBe('first@example.test');
++		expect(await database.prepare('SELECT address FROM mailbox WHERE id = 99').first()).toBeNull();
++
++		const selected = await database.prepare('SELECT id, address FROM mailbox ORDER BY id').all();
++		expect(selected.success).toBe(true);
++		expect(selected.results).toEqual([{ id: 1, address: 'first@example.test' }]);
++		expect(selected.meta.rows_read).toBe(1);
++
++		expect(
++			await database.prepare('SELECT id, address FROM mailbox ORDER BY id').raw(),
++		).toEqual([[1, 'first@example.test']]);
++		expect(
++			await database
++				.prepare('SELECT id, address FROM mailbox ORDER BY id')
++				.raw({ columnNames: true }),
++		).toEqual([
++			['id', 'address'],
++			[1, 'first@example.test'],
++		]);
++	});
++
++	it('returns rows from statements with RETURNING', async () => {
++		const database = openDatabase();
++		await database.exec('CREATE TABLE token (id INTEGER PRIMARY KEY, value TEXT)');
++
++		const result = await database
++			.prepare('INSERT INTO token (value) VALUES (?) RETURNING id, value')
++			.bind('abc')
++			.run();
++
++		expect(result.results).toEqual([{ id: 1, value: 'abc' }]);
++		expect(result.meta).toMatchObject({
++			changed_db: true,
++			changes: 1,
++			last_row_id: 1,
++			rows_read: 1,
++			rows_written: 1,
++		});
++	});
++
++	it('commits a successful batch and rolls back the whole failing batch', async () => {
++		const database = openDatabase();
++		await database.exec('CREATE TABLE account (id INTEGER PRIMARY KEY, email TEXT UNIQUE)');
++
++		const committed = await database.batch([
++			database.prepare('INSERT INTO account (email) VALUES (?)').bind('a@example.test'),
++			database.prepare('SELECT email FROM account ORDER BY id'),
++		]);
++		expect(committed).toHaveLength(2);
++		expect(committed[1].results).toEqual([{ email: 'a@example.test' }]);
++
++		await expect(
++			database.batch([
++				database.prepare('INSERT INTO account (email) VALUES (?)').bind('b@example.test'),
++				database.prepare('INSERT INTO account (email) VALUES (?)').bind('a@example.test'),
++			]),
++		).rejects.toThrow();
++
++		const rows = await database.prepare('SELECT email FROM account ORDER BY id').all();
++		expect(rows.results).toEqual([{ email: 'a@example.test' }]);
++	});
++
++	it('prepares batch statements lazily so migrations can use newly added columns', async () => {
++		const database = openDatabase();
++		await database.exec('CREATE TABLE message (id INTEGER PRIMARY KEY)');
++
++		await database.batch([
++			database.prepare("ALTER TABLE message ADD COLUMN subject TEXT NOT NULL DEFAULT ''"),
++			database.prepare("UPDATE message SET subject = 'ready'")
++		]);
++
++		const columns = await database.prepare("SELECT name FROM pragma_table_info('message')").all();
++		expect(columns.results.map(row => row.name)).toContain('subject');
++	});
++
++	it('rejects statements after close', async () => {
++		const database = openDatabase();
++		const statement = database.prepare('SELECT 1 AS value');
++		await database.close();
++
++		await expect(statement.all()).rejects.toThrow('Local D1 database is closed');
++		expect(() => database.prepare('SELECT 1')).toThrow('Local D1 database is closed');
++	});
++});
+diff --git a/mail-worker/test/local-kv-object.spec.js b/mail-worker/test/local-kv-object.spec.js
+new file mode 100644
+index 0000000..45bf88a
+--- /dev/null
++++ b/mail-worker/test/local-kv-object.spec.js
+@@ -0,0 +1,128 @@
++// @vitest-environment node
++import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import path from 'node:path';
++import { afterEach, describe, expect, it } from 'vitest';
++import LocalKVNamespace, { createLocalKvNamespace } from '../src/runtime/local/kv-compat.js';
++import LocalObjectStorage, { createLocalObjectStorage } from '../src/runtime/local/object-storage.js';
++
++const temporaryDirectories = [];
++
++async function temporaryDirectory(name) {
++	const directory = await mkdtemp(path.join(tmpdir(), `${name}-`));
++	temporaryDirectories.push(directory);
++	return directory;
++}
++
++afterEach(async () => {
++	await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
++});
++
++describe('LocalKVNamespace', () => {
++	it('persists text, JSON, ArrayBuffer values, and metadata across instances', async () => {
++		const directory = await temporaryDirectory('cloudmail-kv');
++		const kv = createLocalKvNamespace({ rootDir: directory, logger: { debug() {} } });
++		await kv.put('plain', 'hello');
++		await kv.put('json', JSON.stringify({ code: 123456 }), { metadata: { source: 'mail' } });
++		await kv.put('binary', new Uint8Array([0, 1, 254, 255]));
++
++		const reopened = new LocalKVNamespace(directory);
++		expect(await reopened.get('plain')).toBe('hello');
++		expect(await reopened.get('json', { type: 'json' })).toEqual({ code: 123456 });
++		expect([...new Uint8Array(await reopened.get('binary', { type: 'arrayBuffer' }))]).toEqual([0, 1, 254, 255]);
++		expect(await reopened.getWithMetadata('json', { type: 'json' })).toEqual({
++			value: { code: 123456 },
++			metadata: { source: 'mail' }
++		});
++	});
++
++	it('expires TTL values and removes them from list results', async () => {
++		let now = Date.parse('2026-08-15T00:00:00Z');
++		const directory = await temporaryDirectory('cloudmail-kv-ttl');
++		const kv = new LocalKVNamespace(directory, { now: () => now });
++		await kv.put('session:live', 'token', { expirationTtl: 60, metadata: { userId: 7 } });
++		expect(await kv.get('session:live')).toBe('token');
++
++		now += 61_000;
++		expect(await kv.get('session:live')).toBeNull();
++		expect(await kv.getWithMetadata('session:live')).toEqual({ value: null, metadata: null });
++		expect((await kv.list({ prefix: 'session:' })).keys).toEqual([]);
++	});
++
++	it('lists by prefix with stable cursor pagination and deletes keys', async () => {
++		const directory = await temporaryDirectory('cloudmail-kv-list');
++		const kv = new LocalKVNamespace(directory);
++		await kv.put('mail:c', '3');
++		await kv.put('mail:a', '1', { metadata: { order: 1 } });
++		await kv.put('mail:b', '2');
++		await kv.put('other:a', 'x');
++
++		const first = await kv.list({ prefix: 'mail:', limit: 2 });
++		expect(first.keys.map((entry) => entry.name)).toEqual(['mail:a', 'mail:b']);
++		expect(first.keys[0].metadata).toEqual({ order: 1 });
++		expect(first.list_complete).toBe(false);
++		expect(first.cursor).not.toBe('');
++
++		const second = await kv.list({ prefix: 'mail:', cursor: first.cursor, limit: 2 });
++		expect(second.keys.map((entry) => entry.name)).toEqual(['mail:c']);
++		expect(second.list_complete).toBe(true);
++
++		await kv.delete('mail:c');
++		expect(await kv.get('mail:c')).toBeNull();
++	});
++
++	it('stores key names only in hashed metadata and value filenames', async () => {
++		const directory = await temporaryDirectory('cloudmail-kv-safe');
++		const kv = new LocalKVNamespace(directory);
++		await kv.put('../unsafe/path', 'contained');
++		const valueFiles = await readdir(path.join(directory, 'values'));
++		const metadataFiles = await readdir(path.join(directory, 'metadata'));
++		expect(valueFiles).toHaveLength(1);
++		expect(metadataFiles).toHaveLength(1);
++		expect(valueFiles[0]).toMatch(/^[a-f0-9]{64}\.bin$/);
++		expect(JSON.parse(await readFile(path.join(directory, 'metadata', metadataFiles[0]), 'utf8')).key).toBe('../unsafe/path');
++	});
++});
++
++describe('LocalObjectStorage', () => {
++	it('persists an R2-compatible body and HTTP metadata', async () => {
++		const directory = await temporaryDirectory('cloudmail-objects');
++		const storage = createLocalObjectStorage({ rootDir: directory, logger: { debug() {} } });
++		const uploaded = await storage.put('attachments/code.txt', 'verification: 654321', {
++			httpMetadata: {
++				contentType: 'text/plain; charset=utf-8',
++				contentDisposition: 'attachment; filename="code.txt"',
++				cacheControl: 'private, max-age=60'
++			},
++			customMetadata: { emailId: '42' }
++		});
++		expect(uploaded.size).toBe(20);
++		expect(uploaded.etag).toMatch(/^[a-f0-9]{32}$/);
++
++		const reopened = new LocalObjectStorage(directory);
++		const object = await reopened.get('attachments/code.txt');
++		expect(object.httpMetadata.contentType).toBe('text/plain; charset=utf-8');
++		expect(object.httpMetadata.contentDisposition).toContain('code.txt');
++		expect(object.customMetadata).toEqual({ emailId: '42' });
++		expect(await object.text()).toBe('verification: 654321');
++		expect([...new Uint8Array(await object.arrayBuffer())]).toEqual([...new TextEncoder().encode('verification: 654321')]);
++
++		const response = new Response(object.body, {
++			headers: { 'Content-Type': object.httpMetadata.contentType }
++		});
++		expect(await response.text()).toBe('verification: 654321');
++	});
++
++	it('supports binary values and single or batch deletion', async () => {
++		const directory = await temporaryDirectory('cloudmail-objects-delete');
++		const storage = new LocalObjectStorage(directory);
++		await storage.put('one.bin', new Uint8Array([1, 2, 3]));
++		await storage.put('two.bin', new Uint8Array([4, 5, 6]));
++		expect([...new Uint8Array(await (await storage.get('one.bin')).arrayBuffer())]).toEqual([1, 2, 3]);
++
++		await storage.delete('one.bin');
++		expect(await storage.get('one.bin')).toBeNull();
++		await storage.delete(['two.bin', 'missing.bin']);
++		expect(await storage.get('two.bin')).toBeNull();
++	});
++});
+diff --git a/mail-worker/test/node-app.spec.js b/mail-worker/test/node-app.spec.js
+new file mode 100644
+index 0000000..d998533
+--- /dev/null
++++ b/mail-worker/test/node-app.spec.js
+@@ -0,0 +1,76 @@
++import { afterEach, describe, expect, it } from 'vitest';
++import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import path from 'node:path';
++
++import { createNodeApplication } from '../src/node-app';
++import { createD1CompatDatabase } from '../src/runtime/local/d1-compat';
++import { createLocalKvNamespace } from '../src/runtime/local/kv-compat';
++import { createLocalObjectStorage } from '../src/runtime/local/object-storage';
++
++const temporaryDirectories = [];
++const databases = [];
++
++async function createFixture() {
++	const root = await mkdtemp(path.join(tmpdir(), 'cloudmail-node-app-'));
++	temporaryDirectories.push(root);
++	const staticDir = path.join(root, 'dist');
++	await mkdir(path.join(staticDir, 'assets'), { recursive: true });
++	await writeFile(path.join(staticDir, 'index.html'), '<div id="app">Cloud Mail</div>');
++	await writeFile(path.join(staticDir, 'assets', 'app.js'), 'console.log("ready")');
++
++	const db = createD1CompatDatabase({ path: path.join(root, 'mail.sqlite') });
++	databases.push(db);
++	const kv = createLocalKvNamespace({ rootDir: path.join(root, 'kv') });
++	const r2 = createLocalObjectStorage({ rootDir: path.join(root, 'objects') });
++	const env = {
++		db,
++		kv,
++		r2,
++		admin: 'admin@example.com',
++		domain: ['example.com'],
++		jwt_secret: 'test-secret',
++		INTERNAL_EMAIL_SECRET: 'relay-secret'
++	};
++	return {
++		app: createNodeApplication({ env, staticDir, logger: { error() {} } }),
++		r2
++	};
++}
++
++afterEach(async () => {
++	await Promise.all(databases.splice(0).map(database => database.close()));
++	await Promise.all(temporaryDirectories.splice(0).map(directory =>
++		rm(directory, { recursive: true, force: true })
++	));
++});
++
++describe('Node HTTP application', () => {
++	it('serves health, the SPA fallback and built assets', async () => {
++		const { app } = await createFixture();
++
++		const health = await app.request('/healthz');
++		expect(health.status).toBe(200);
++		expect(await health.json()).toMatchObject({ ok: true, runtime: 'node', database: 'sqlite' });
++
++		const root = await app.request('/');
++		expect(root.status).toBe(200);
++		expect(await root.text()).toContain('Cloud Mail');
++
++		const asset = await app.request('/assets/app.js');
++		expect(asset.status).toBe(200);
++		expect(asset.headers.get('content-type')).toContain('text/javascript');
++	});
++
++	it('serves local object storage through legacy relative attachment paths', async () => {
++		const { app, r2 } = await createFixture();
++		await r2.put('attachments/code.txt', 'attachment-content', {
++			httpMetadata: { contentType: 'text/plain' }
++		});
++
++		const response = await app.request('/attachments/code.txt');
++		expect(response.status).toBe(200);
++		expect(response.headers.get('content-type')).toBe('text/plain');
++		expect(await response.text()).toBe('attachment-content');
++	});
++});
+diff --git a/mail-worker/test/node-config.spec.js b/mail-worker/test/node-config.spec.js
+new file mode 100644
+index 0000000..c8a6f58
+--- /dev/null
++++ b/mail-worker/test/node-config.spec.js
+@@ -0,0 +1,36 @@
++import { describe, expect, it } from 'vitest';
++
++import { localConfigInternals, loadLocalConfig } from '../src/runtime/local/config';
++
++describe('local runtime configuration', () => {
++	it('parses JSON and comma-separated domains', () => {
++		expect(localConfigInternals.parseDomains('["Example.com", "@mail.example.com"]'))
++			.toEqual(['example.com', 'mail.example.com']);
++		expect(localConfigInternals.parseDomains('Example.com, @mail.example.com, example.com'))
++			.toEqual(['example.com', 'mail.example.com']);
++	});
++
++	it('requires the admin, JWT secret and domains', () => {
++		expect(() => loadLocalConfig({
++			ADMIN_EMAIL: 'admin@example.com',
++			JWT_SECRET: 'secret',
++			MAIL_DOMAINS: ''
++		})).toThrow(/MAIL_DOMAINS/);
++	});
++
++	it('maps Docker environment variables to the legacy worker environment', () => {
++		const config = loadLocalConfig({
++			ADMIN_EMAIL: 'Admin@Example.com',
++			JWT_SECRET: 'secret',
++			MAIL_DOMAINS: 'example.com',
++			PORT: '9000',
++			ANALYSIS_CACHE: 'true',
++			INTERNAL_EMAIL_SECRET: 'relay-secret'
++		});
++		expect(config.port).toBe(9000);
++		expect(config.env.admin).toBe('admin@example.com');
++		expect(config.env.domain).toEqual(['example.com']);
++		expect(config.env.analysis_cache).toBe(true);
++		expect(config.env.INTERNAL_EMAIL_SECRET).toBe('relay-secret');
++	});
++});
+diff --git a/mail-worker/vitest.node.config.js b/mail-worker/vitest.node.config.js
+new file mode 100644
+index 0000000..4679acf
+--- /dev/null
++++ b/mail-worker/vitest.node.config.js
+@@ -0,0 +1,9 @@
++import { defineConfig } from 'vitest/config';
++
++export default defineConfig({
++	test: {
++		environment: 'node',
++		include: ['test/local-*.spec.js', 'test/internal-email-api.spec.js', 'test/node-*.spec.js'],
++		testTimeout: 15000
++	}
++});
+diff --git a/scripts/rollback-self-hosted.ps1 b/scripts/rollback-self-hosted.ps1
+new file mode 100644
+index 0000000..bb9f0a7
+--- /dev/null
++++ b/scripts/rollback-self-hosted.ps1
+@@ -0,0 +1,39 @@
++param(
++    [switch]$Apply,
++    [string]$PatchPath = ""
++)
++
++$ErrorActionPreference = "Stop"
++$repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
++
++if (-not $PatchPath) {
++    $PatchPath = Join-Path $repositoryRoot "artifacts\self-hosted.patch"
++}
++$resolvedPatch = [System.IO.Path]::GetFullPath($PatchPath)
++
++if (-not (Test-Path -LiteralPath $resolvedPatch)) {
++    throw "Patch file not found: $resolvedPatch"
++}
++
++Push-Location $repositoryRoot
++try {
++    & git apply --check --reverse --binary -- $resolvedPatch
++    if ($LASTEXITCODE -ne 0) {
++        throw "Rollback check failed with exit code $LASTEXITCODE"
++    }
++
++    if ($Apply) {
++        & git apply --reverse --binary -- $resolvedPatch
++        if ($LASTEXITCODE -ne 0) {
++            throw "Rollback failed with exit code $LASTEXITCODE"
++        }
++        Write-Output "ROLLBACK_APPLIED=$repositoryRoot"
++    }
++    else {
++        Write-Output "ROLLBACK_CHECK=PASS"
++        Write-Output "Run with -Apply to reverse the self-hosted changes."
++    }
++}
++finally {
++    Pop-Location
++}
+diff --git a/scripts/verify-self-hosted.mjs b/scripts/verify-self-hosted.mjs
+new file mode 100644
+index 0000000..db0df9c
+--- /dev/null
++++ b/scripts/verify-self-hosted.mjs
+@@ -0,0 +1,258 @@
++import crypto from 'node:crypto';
++import { mkdtemp, rm } from 'node:fs/promises';
++import net from 'node:net';
++import os from 'node:os';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { spawn } from 'node:child_process';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
++const workerRoot = path.join(repositoryRoot, 'mail-worker');
++const runtimeEntry = path.join(workerRoot, 'dist-server', 'node-entry.cjs');
++const dataDir = await mkdtemp(path.join(os.tmpdir(), 'cloud-mail-self-hosted-'));
++const port = await reservePort();
++const baseUrl = `http://127.0.0.1:${port}`;
++const adminEmail = 'admin@example.com';
++const adminPassword = 'AdminPass123!';
++const jwtSecret = 'verification-jwt-secret-123456789';
++const relaySecret = 'verification-relay-secret-123456789';
++const requireFromWorker = createRequire(path.join(workerRoot, 'package.json'));
++const Database = requireFromWorker('better-sqlite3');
++const { signRelayRequest } = await import(
++	pathToFileURL(path.join(repositoryRoot, 'mail-relay-worker', 'src', 'index.js'))
++);
++
++let server;
++
++try {
++	server = await startServer(true);
++	await waitForHealth();
++	console.log('HEALTH_INITIAL=200');
++
++	createAdmin();
++	const token = await generateToken();
++	console.log(`GEN_TOKEN=200 TOKEN_LENGTH=${token.length}`);
++
++	await createMailbox(token);
++	console.log('ADD_USER=200 ADDRESS=temp001@example.com');
++
++	await ingestMessage();
++	console.log('RELAY_INGEST=200 ACTION=accept');
++
++	const messages = await listMessages(token);
++	assert(messages.length === 1, `Expected one message, received ${messages.length}`);
++	assert(messages[0].subject === 'Self-hosted verification', 'Unexpected stored subject');
++	console.log(`EMAIL_LIST=200 COUNT=${messages.length} SUBJECT=${messages[0].subject}`);
++
++	const attachmentKey = latestAttachmentKey();
++	const attachmentResponse = await fetch(`${baseUrl}/${attachmentKey}`);
++	assert(attachmentResponse.ok, `Attachment returned ${attachmentResponse.status}`);
++	assert(await attachmentResponse.text() === 'attachment-content', 'Attachment content mismatch');
++	console.log(`ATTACHMENT_GET=${attachmentResponse.status} KEY=${attachmentKey}`);
++
++	await stopServer();
++	server = await startServer(false);
++	await waitForHealth();
++	const restartToken = await generateToken();
++	const persistedMessages = await listMessages(restartToken);
++	assert(persistedMessages.length === 1, 'Message did not survive restart');
++	console.log(`RESTART_PERSISTENCE=OK COUNT=${persistedMessages.length}`);
++	console.log('VERIFY_SELF_HOSTED=PASS');
++} finally {
++	await stopServer();
++	await rm(dataDir, { recursive: true, force: true });
++}
++
++async function reservePort() {
++	return new Promise((resolve, reject) => {
++		const listener = net.createServer();
++		listener.once('error', reject);
++		listener.listen(0, '127.0.0.1', () => {
++			const address = listener.address();
++			listener.close(error => error ? reject(error) : resolve(address.port));
++		});
++	});
++}
++
++async function startServer(autoInit) {
++	const child = spawn(process.execPath, [runtimeEntry], {
++		cwd: workerRoot,
++		env: {
++			...process.env,
++			DATA_DIR: dataDir,
++			ADMIN_EMAIL: adminEmail,
++			JWT_SECRET: jwtSecret,
++			MAIL_DOMAINS: 'example.com',
++			INTERNAL_EMAIL_SECRET: relaySecret,
++			AUTO_INIT_DATABASE: autoInit ? 'true' : 'false',
++			HOST: '127.0.0.1',
++			PORT: String(port),
++			ORM_LOG: 'false'
++		},
++		stdio: ['ignore', 'pipe', 'pipe']
++	});
++	child.stdout.on('data', chunk => process.stderr.write(chunk));
++	child.stderr.on('data', chunk => process.stderr.write(chunk));
++	child.once('exit', code => {
++		if (server === child && code !== 0 && code !== null) {
++			console.error(`SERVER_EXITED=${code}`);
++		}
++	});
++	return child;
++}
++
++async function stopServer() {
++	if (!server || server.exitCode !== null) {
++		server = undefined;
++		return;
++	}
++	const child = server;
++	server = undefined;
++	child.kill('SIGTERM');
++	await Promise.race([
++		new Promise(resolve => child.once('exit', resolve)),
++		new Promise(resolve => setTimeout(resolve, 5000))
++	]);
++	if (child.exitCode === null) child.kill('SIGKILL');
++}
++
++async function waitForHealth() {
++	const deadline = Date.now() + 30000;
++	while (Date.now() < deadline) {
++		if (server?.exitCode !== null) throw new Error(`Server exited with ${server.exitCode}`);
++		try {
++			const response = await fetch(`${baseUrl}/healthz`);
++			const body = await response.json();
++			if (response.ok && body.ok === true) return;
++		} catch {
++			// Startup is still in progress.
++		}
++		await new Promise(resolve => setTimeout(resolve, 200));
++	}
++	throw new Error('Timed out waiting for health check');
++}
++
++function createAdmin() {
++	const database = new Database(path.join(dataDir, 'cloud-mail.sqlite'));
++	try {
++		const salt = crypto.randomBytes(16).toString('base64');
++		const hash = crypto.createHash('sha256').update(salt + adminPassword).digest('base64');
++		const insert = database.transaction(() => {
++			const result = database.prepare(
++				'INSERT INTO user (email, type, password, salt) VALUES (?, ?, ?, ?)'
++			).run(adminEmail, 1, hash, salt);
++			const userId = Number(result.lastInsertRowid);
++			database.prepare(
++				'INSERT INTO account (email, name, user_id) VALUES (?, ?, ?)'
++			).run(adminEmail, 'admin', userId);
++		});
++		insert();
++	} finally {
++		database.close();
++	}
++}
++
++async function generateToken() {
++	const response = await postJson('/api/public/genToken', {
++		email: adminEmail,
++		password: adminPassword
++	});
++	assert(response.code === 200 && response.data?.token, JSON.stringify(response));
++	return response.data.token;
++}
++
++async function createMailbox(token) {
++	const response = await postJson('/api/public/addUser', {
++		list: [{ email: 'temp001@example.com', password: 'TempPass123!' }]
++	}, token);
++	assert(response.code === 200, JSON.stringify(response));
++}
++
++async function listMessages(token) {
++	const response = await postJson('/api/public/emailList', {
++		toEmail: 'temp001@example.com',
++		timeSort: 'desc',
++		size: 20,
++		num: 1
++	}, token);
++	assert(response.code === 200, JSON.stringify(response));
++	return response.data;
++}
++
++async function postJson(route, body, token = '') {
++	const response = await fetch(`${baseUrl}${route}`, {
++		method: 'POST',
++		headers: {
++			'content-type': 'application/json',
++			...(token ? { authorization: token } : {})
++		},
++		body: JSON.stringify(body)
++	});
++	return response.json();
++}
++
++async function ingestMessage() {
++	const boundary = 'verification-boundary';
++	const rawBytes = new TextEncoder().encode([
++		'From: Sender <sender@outside.test>',
++		'To: temp001@example.com',
++		'Subject: Self-hosted verification',
++		'Message-ID: <self-hosted-verification@outside.test>',
++		`Content-Type: multipart/mixed; boundary="${boundary}"`,
++		'',
++		`--${boundary}`,
++		'Content-Type: text/plain; charset=utf-8',
++		'',
++		'Verification body.',
++		`--${boundary}`,
++		'Content-Type: text/plain; name="code.txt"',
++		'Content-Disposition: attachment; filename="code.txt"',
++		'Content-Transfer-Encoding: base64',
++		'',
++		Buffer.from('attachment-content').toString('base64'),
++		`--${boundary}--`,
++		''
++	].join('\r\n'));
++	const timestamp = String(Math.floor(Date.now() / 1000));
++	const nonce = crypto.randomUUID();
++	const from = 'sender@outside.test';
++	const to = 'temp001@example.com';
++	const signature = await signRelayRequest({
++		secret: relaySecret,
++		timestamp,
++		nonce,
++		from,
++		to,
++		rawBytes
++	});
++	const response = await fetch(`${baseUrl}/api/internal/email/ingest`, {
++		method: 'POST',
++		headers: {
++			'content-type': 'message/rfc822',
++			'x-cloudmail-timestamp': timestamp,
++			'x-cloudmail-nonce': nonce,
++			'x-cloudmail-from': encodeURIComponent(from),
++			'x-cloudmail-to': encodeURIComponent(to),
++			'x-cloudmail-signature': signature
++		},
++		body: rawBytes
++	});
++	const result = await response.json();
++	assert(response.ok && result.action === 'accept', JSON.stringify(result));
++}
++
++function latestAttachmentKey() {
++	const database = new Database(path.join(dataDir, 'cloud-mail.sqlite'), { readonly: true });
++	try {
++		const row = database.prepare('SELECT key FROM attachments ORDER BY att_id DESC LIMIT 1').get();
++		assert(row?.key, 'Attachment database record is missing');
++		return row.key;
++	} finally {
++		database.close();
++	}
++}
++
++function assert(condition, message) {
++	if (!condition) throw new Error(message);
++}
