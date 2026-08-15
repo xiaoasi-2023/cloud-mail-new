@@ -28,3 +28,6 @@ mail-worker/dist-server
 mail-worker/.runtime-*
 .wrangler
 .venv
+
+# Local deployment secrets; keep real values out of GitHub.
+.env

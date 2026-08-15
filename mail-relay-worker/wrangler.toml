@@ -4,7 +4,8 @@ compatibility_date = "2025-06-04"
 keep_vars = true
 
 [observability]
-enabled = true
+# Keep Workers Logs and Traces disabled to avoid log ingestion charges.
+enabled = false
 
 [vars]
 # Full public URL of the self-hosted endpoint.
